@@ -76,9 +76,12 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ### Step 5 — Uninstalling Cleanly
 
-1. Open WinLux → **Installed Distros**.
-2. Click **Uninstall** → **Confirm Delete?** on the distro card.
-3. WinLux cleanly removes the UEFI boot entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and `WinLux\<id>\` metadata folder without touching Windows *(for **Dedicated Whole Drive** installs, WinLux intentionally leaves the physical disk untouched rather than wiping it unexpectedly)*.
+1. Open WinLux and either scroll to **`Installed Ones`** at the bottom of the Homepage **or** open the **`Uninstall`** tab in the sidebar.
+2. Click **`Uninstall`** next to the distro you want to remove.
+3. Confirm **twice**:
+   - First click: **`Confirm Uninstall (1/2)?`**
+   - Second click: **`Final Confirm: Uninstall Now (2/2)`**
+4. WinLux cleanly removes the UEFI boot entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and `WinLux\<id>\` metadata folder without touching Windows *(for **Dedicated Whole Drive** installs, WinLux intentionally leaves the physical disk untouched rather than wiping it unexpectedly)*.
 
 ---
 

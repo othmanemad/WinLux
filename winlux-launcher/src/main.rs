@@ -49,7 +49,14 @@ const COL_DIM: Color32 = Color32::from_rgb(92, 101, 117); // #5C6575
 enum NavTab {
     Dashboard,
     Install,
+    Uninstall,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UninstallStage {
+    FirstConfirm,
+    SecondConfirm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +103,7 @@ struct WinLuxApp {
     logs: Vec<String>,
     toast: Option<ToastMsg>,
     confirm_launch_idx: Option<usize>,
-    confirm_uninstall_idx: Option<usize>,
+    uninstall_confirm: Option<(usize, UninstallStage)>,
 }
 
 impl WinLuxApp {
@@ -175,7 +182,7 @@ impl WinLuxApp {
             logs: Vec::new(),
             toast: None,
             confirm_launch_idx: None,
-            confirm_uninstall_idx: None,
+            uninstall_confirm: None,
         }
     }
 
@@ -215,7 +222,7 @@ impl WinLuxApp {
             self.state.host_uuid = v.uuid.clone();
         }
         self.confirm_launch_idx = None;
-        self.confirm_uninstall_idx = None;
+        self.uninstall_confirm = None;
         self.set_toast(
             ToastKind::Info,
             "Refreshed drives, firmware status, and installed distros.",
@@ -371,6 +378,7 @@ impl WinLuxApp {
         let nav_items = [
             (NavTab::Dashboard, "Installed Distros", Some(installed_count)),
             (NavTab::Install, "Install Distro", None),
+            (NavTab::Uninstall, "Uninstall", Some(installed_count)),
             (NavTab::Settings, "Settings & Tools", None),
         ];
 
@@ -420,7 +428,7 @@ impl WinLuxApp {
             if resp.interact(egui::Sense::click()).clicked() {
                 self.tab = tab;
                 self.confirm_launch_idx = None;
-                self.confirm_uninstall_idx = None;
+                self.uninstall_confirm = None;
             }
             ui.add_space(4.0);
         }
@@ -494,6 +502,290 @@ impl WinLuxApp {
         });
     }
 
+    fn render_two_step_uninstall(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        info: &model::InstalledDistro,
+        to_remove: &mut Option<usize>,
+    ) {
+        match self.uninstall_confirm {
+            Some((sel, UninstallStage::FirstConfirm)) if sel == idx => {
+                if ui.add(warning_button("Confirm Uninstall (1/2)?")).clicked() {
+                    self.uninstall_confirm = Some((idx, UninstallStage::SecondConfirm));
+                }
+                if ui.add(ghost_button("Cancel")).clicked() {
+                    self.uninstall_confirm = None;
+                }
+            }
+            Some((sel, UninstallStage::SecondConfirm)) if sel == idx => {
+                if ui
+                    .add(danger_button("Final Confirm: Uninstall Now (2/2)"))
+                    .clicked()
+                {
+                    self.uninstall_confirm = None;
+                    match uninstall_distro(info) {
+                        Ok(msg) => {
+                            self.set_toast(ToastKind::Success, msg);
+                            if self.snapshot.is_windows {
+                                *to_remove = Some(idx);
+                            }
+                        }
+                        Err(e) => {
+                            self.set_toast(ToastKind::Error, format!("Uninstall error: {e:#}"));
+                        }
+                    }
+                }
+                if ui.add(ghost_button("Cancel")).clicked() {
+                    self.uninstall_confirm = None;
+                }
+            }
+            _ => {
+                if ui.add(ghost_button("Uninstall")).clicked() {
+                    self.uninstall_confirm = Some((idx, UninstallStage::FirstConfirm));
+                    self.confirm_launch_idx = None;
+                }
+            }
+        }
+    }
+
+    fn render_installed_ones_bottom(
+        &mut self,
+        ui: &mut egui::Ui,
+        installed: &[model::InstalledDistro],
+        to_remove: &mut Option<usize>,
+    ) {
+        surface_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Installed Ones")
+                        .size(15.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                let cnt = installed.len();
+                let (fg, bg) = if cnt > 0 {
+                    (COL_PRIMARY, COL_PRIMARY_BG)
+                } else {
+                    (COL_MUTED, COL_ELEVATED)
+                };
+                pill_badge(ui, &cnt.to_string(), fg, bg, false);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(ghost_button("Open Uninstall Manager  >")).clicked() {
+                        self.tab = NavTab::Uninstall;
+                        self.confirm_launch_idx = None;
+                        self.uninstall_confirm = None;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            paint_hairline(ui);
+            ui.add_space(8.0);
+
+            if installed.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "No existing installations detected yet. Installed distros will appear here with quick 2-step uninstall controls.",
+                        )
+                        .size(12.0)
+                        .color(COL_MUTED),
+                    )
+                    .wrap(),
+                );
+                return;
+            }
+
+            for (i, info) in installed.iter().enumerate() {
+                egui::Frame::new()
+                    .fill(COL_ELEVATED)
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(tex) = self
+                                .icons
+                                .get(&info.distro_id)
+                                .or_else(|| self.icons.get("custom"))
+                            {
+                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(28.0)));
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new(&info.distro_name)
+                                        .size(13.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  |  {} GiB ({})",
+                                        info.install_dir, info.size_gib, info.root_fs
+                                    ))
+                                    .size(11.0)
+                                    .color(COL_MUTED),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    self.render_two_step_uninstall(ui, i, info, to_remove);
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+        });
+    }
+
+    fn render_uninstall_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Uninstall Installations")
+                        .size(24.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Removes the UEFI boot entry, \\EFI\\WinLux-<id>\\, Desktop shortcut, and WinLux\\<id>\\ folder. Windows and dedicated physical disks are never wiped.",
+                        )
+                        .size(12.0)
+                        .color(COL_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(ghost_button("Re-scan System")).clicked() {
+                    self.refresh_system();
+                }
+            });
+        });
+        ui.add_space(14.0);
+
+        if self.snapshot.installed.is_empty() {
+            surface_card().inner_margin(Margin::same(24)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("No existing WinLux installations found.")
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Plug in any secondary or USB drive with a WinLux install and click Re-scan System.",
+                        )
+                        .size(12.0)
+                        .color(COL_MUTED),
+                    );
+                    ui.add_space(12.0);
+                });
+            });
+            return;
+        }
+
+        alert_banner(
+            ui,
+            COL_WARNING,
+            COL_WARNING_BG,
+            "Double confirmation required.",
+            "Every uninstall asks you to confirm twice before removing the boot entry, EFI folder, shortcut, and WinLux install directory.",
+        );
+        ui.add_space(10.0);
+
+        let installed = self.snapshot.installed.clone();
+        let mut to_remove: Option<usize> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("uninstall_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (i, info) in installed.iter().enumerate() {
+                    surface_card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if let Some(tex) = self
+                                .icons
+                                .get(&info.distro_id)
+                                .or_else(|| self.icons.get("custom"))
+                            {
+                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(44.0)));
+                            }
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&info.distro_name)
+                                            .size(16.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    );
+                                    let (fg, bg) = match info.source_kind {
+                                        InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
+                                        InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
+                                    };
+                                    pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
+                                    if info.mode == InstallMode::DedicatedDrive {
+                                        let lbl = match info.dedicated_disk_number {
+                                            Some(n) => format!("Disk {n} (kept)"),
+                                            None => "Dedicated (kept)".to_string(),
+                                        };
+                                        pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG, false);
+                                    }
+                                    if let Some(script_name) = &info.post_install_script {
+                                        pill_badge(
+                                            ui,
+                                            &format!("Script: {script_name}"),
+                                            COL_MUTED,
+                                            COL_ELEVATED,
+                                            false,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                egui::Grid::new(format!("uninstall_meta_{i}"))
+                                    .num_columns(2)
+                                    .spacing([14.0, 3.0])
+                                    .show(ui, |ui| {
+                                        summary_row(ui, "Install Dir", &info.install_dir);
+                                        summary_row(ui, "EFI Dir", &info.efi_dir);
+                                        summary_row(
+                                            ui,
+                                            "Boot GUID",
+                                            info.boot_guid.as_deref().unwrap_or("(none)"),
+                                        );
+                                        if let Some(sc) = &info.desktop_shortcut {
+                                            summary_row(ui, "Shortcut", sc);
+                                        }
+                                    });
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            self.render_two_step_uninstall(ui, i, info, &mut to_remove);
+                        });
+                    });
+                    ui.add_space(10.0);
+                }
+            });
+
+        if let Some(idx) = to_remove {
+            self.snapshot.installed.remove(idx);
+        }
+    }
+
     fn render_dashboard(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -522,70 +814,7 @@ impl WinLuxApp {
                 }
             });
         });
-        ui.add_space(16.0);
-
-        if self.snapshot.installed.is_empty() {
-            surface_card().inner_margin(Margin::same(22)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    ui.add_space(10.0);
-                    if let Some(logo) = &self.logo_tex {
-                        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(56.0)));
-                        ui.add_space(10.0);
-                    }
-                    ui.label(
-                        RichText::new("Ready for your first Linux distro")
-                            .size(20.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Boot a standard Linux .iso, deploy a persistent .img.zst bundle, or install onto a spare SSD/USB.",
-                        )
-                        .size(12.5)
-                        .color(COL_MUTED),
-                    );
-                    ui.add_space(20.0);
-                });
-
-                ui.columns(3, |cols| {
-                    how_it_works_step(
-                        &mut cols[0],
-                        "01",
-                        "Choose Image",
-                        "Select any official .iso file (most common) or a WinLux .img.zst bundle.",
-                    );
-                    how_it_works_step(
-                        &mut cols[1],
-                        "02",
-                        "Safe UEFI Setup",
-                        "Installs to a loop file or spare non-Windows disk. Windows stays default.",
-                    );
-                    how_it_works_step(
-                        &mut cols[2],
-                        "03",
-                        "Desktop Launch",
-                        "Double-click the distro icon on your Desktop to reboot straight into Linux.",
-                    );
-                });
-
-                ui.vertical_centered(|ui| {
-                    ui.add_space(22.0);
-                    if ui
-                        .add(primary_button("Install a Linux Distro  >", Vec2::new(220.0, 40.0)))
-                        .clicked()
-                    {
-                        self.tab = NavTab::Install;
-                        self.step = WizardStep::SelectDistro;
-                        self.install_succeeded = false;
-                    }
-                    ui.add_space(8.0);
-                });
-            });
-            return;
-        }
+        ui.add_space(14.0);
 
         let installed = self.snapshot.installed.clone();
         let mut to_remove: Option<usize> = None;
@@ -594,121 +823,166 @@ impl WinLuxApp {
             .id_salt("dashboard_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (i, info) in installed.iter().enumerate() {
-                    surface_card().show(ui, |ui| {
+                if installed.is_empty() {
+                    surface_card().inner_margin(Margin::same(22)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            if let Some(tex) = self
-                                .icons
-                                .get(&info.distro_id)
-                                .or_else(|| self.icons.get("custom"))
-                            {
-                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(46.0)));
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(8.0);
+                            if let Some(logo) = &self.logo_tex {
+                                ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(52.0)));
+                                ui.add_space(8.0);
                             }
+                            ui.label(
+                                RichText::new("Ready for your first Linux distro")
+                                    .size(20.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
                             ui.add_space(4.0);
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(&info.distro_name)
-                                            .size(16.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    );
-                                    let (fg, bg) = match info.source_kind {
-                                        InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
-                                        InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
-                                    };
-                                    pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
-                                    if info.mode == InstallMode::DedicatedDrive {
-                                        let lbl = match info.dedicated_disk_number {
-                                            Some(n) => format!("Disk {n}"),
-                                            None => "Dedicated".to_string(),
+                            ui.label(
+                                RichText::new(
+                                    "Boot a standard Linux .iso, deploy a persistent .img.zst bundle, or install onto a spare SSD/USB.",
+                                )
+                                .size(12.5)
+                                .color(COL_MUTED),
+                            );
+                            ui.add_space(18.0);
+                        });
+
+                        ui.columns(3, |cols| {
+                            how_it_works_step(
+                                &mut cols[0],
+                                "01",
+                                "Choose Image",
+                                "Select any official .iso file (most common) or a WinLux .img.zst bundle.",
+                            );
+                            how_it_works_step(
+                                &mut cols[1],
+                                "02",
+                                "Safe UEFI Setup",
+                                "Installs to a loop file or spare non-Windows disk. Windows stays default.",
+                            );
+                            how_it_works_step(
+                                &mut cols[2],
+                                "03",
+                                "Desktop Launch",
+                                "Double-click the distro icon on your Desktop to reboot straight into Linux.",
+                            );
+                        });
+
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(18.0);
+                            if ui
+                                .add(primary_button("Install a Linux Distro  >", Vec2::new(220.0, 40.0)))
+                                .clicked()
+                            {
+                                self.tab = NavTab::Install;
+                                self.step = WizardStep::SelectDistro;
+                                self.install_succeeded = false;
+                            }
+                            ui.add_space(6.0);
+                        });
+                    });
+                } else {
+                    for (i, info) in installed.iter().enumerate() {
+                        surface_card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                if let Some(tex) = self
+                                    .icons
+                                    .get(&info.distro_id)
+                                    .or_else(|| self.icons.get("custom"))
+                                {
+                                    ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(46.0)));
+                                }
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(&info.distro_name)
+                                                .size(16.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        let (fg, bg) = match info.source_kind {
+                                            InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
+                                            InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                         };
-                                        pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG, false);
-                                    }
-                                    if let Some(script_name) = &info.post_install_script {
-                                        pill_badge(
-                                            ui,
-                                            &format!("Script: {script_name}"),
-                                            COL_MUTED,
-                                            COL_ELEVATED,
-                                            false,
+                                        pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
+                                        if info.mode == InstallMode::DedicatedDrive {
+                                            let lbl = match info.dedicated_disk_number {
+                                                Some(n) => format!("Disk {n}"),
+                                                None => "Dedicated".to_string(),
+                                            };
+                                            pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG, false);
+                                        }
+                                        if let Some(script_name) = &info.post_install_script {
+                                            pill_badge(
+                                                ui,
+                                                &format!("Script: {script_name}"),
+                                                COL_MUTED,
+                                                COL_ELEVATED,
+                                                false,
+                                            );
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}  |  {} GiB ({})  |  {}",
+                                            info.install_dir, info.size_gib, info.root_fs, info.efi_dir
+                                        ))
+                                        .size(11.5)
+                                        .color(COL_MUTED),
+                                    );
+                                    if let Some(iso_p) = &info.iso_path {
+                                        ui.label(
+                                            RichText::new(format!("ISO: {iso_p}"))
+                                                .size(11.0)
+                                                .color(COL_DIM),
                                         );
                                     }
                                 });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}  |  {} GiB ({})  |  {}",
-                                        info.install_dir, info.size_gib, info.root_fs, info.efi_dir
-                                    ))
-                                    .size(11.5)
-                                    .color(COL_MUTED),
-                                );
-                                if let Some(iso_p) = &info.iso_path {
-                                    ui.label(
-                                        RichText::new(format!("ISO: {iso_p}"))
-                                            .size(11.0)
-                                            .color(COL_DIM),
-                                    );
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if self.confirm_launch_idx == Some(i) {
+                                    if ui.add(success_button("Confirm Reboot?")).clicked() {
+                                        self.confirm_launch_idx = None;
+                                        match launch_distro(info) {
+                                            Ok(msg) => self.set_toast(ToastKind::Info, msg),
+                                            Err(e) => self.set_toast(
+                                                ToastKind::Error,
+                                                format!("Launch error: {e:#}"),
+                                            ),
+                                        }
+                                    }
+                                    if ui.add(ghost_button("Cancel")).clicked() {
+                                        self.confirm_launch_idx = None;
+                                    }
+                                } else {
+                                    if ui.add(success_button("Launch")).clicked() {
+                                        self.confirm_launch_idx = Some(i);
+                                        self.uninstall_confirm = None;
+                                    }
+                                    if ui.add(ghost_button("Repair Desktop Icon")).clicked() {
+                                        match repair_desktop_shortcut(info) {
+                                            Ok(msg) => self.set_toast(ToastKind::Success, msg),
+                                            Err(e) => self.set_toast(
+                                                ToastKind::Error,
+                                                format!("Shortcut error: {e:#}"),
+                                            ),
+                                        }
+                                    }
                                 }
                             });
                         });
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if self.confirm_launch_idx == Some(i) {
-                                if ui.add(success_button("Confirm Reboot?")).clicked() {
-                                    self.confirm_launch_idx = None;
-                                    match launch_distro(info) {
-                                        Ok(msg) => self.set_toast(ToastKind::Info, msg),
-                                        Err(e) => self
-                                            .set_toast(ToastKind::Error, format!("Launch error: {e:#}")),
-                                    }
-                                }
-                                if ui.add(ghost_button("Cancel")).clicked() {
-                                    self.confirm_launch_idx = None;
-                                }
-                            } else if self.confirm_uninstall_idx == Some(i) {
-                                if ui.add(danger_button("Confirm Delete?")).clicked() {
-                                    self.confirm_uninstall_idx = None;
-                                    match uninstall_distro(info) {
-                                        Ok(msg) => {
-                                            self.set_toast(ToastKind::Success, msg);
-                                            if self.snapshot.is_windows {
-                                                to_remove = Some(i);
-                                            }
-                                        }
-                                        Err(e) => self.set_toast(
-                                            ToastKind::Error,
-                                            format!("Uninstall error: {e:#}"),
-                                        ),
-                                    }
-                                }
-                                if ui.add(ghost_button("Cancel")).clicked() {
-                                    self.confirm_uninstall_idx = None;
-                                }
-                            } else {
-                                if ui.add(success_button("Launch")).clicked() {
-                                    self.confirm_launch_idx = Some(i);
-                                    self.confirm_uninstall_idx = None;
-                                }
-                                if ui.add(ghost_button("Repair Desktop Icon")).clicked() {
-                                    match repair_desktop_shortcut(info) {
-                                        Ok(msg) => self.set_toast(ToastKind::Success, msg),
-                                        Err(e) => self.set_toast(
-                                            ToastKind::Error,
-                                            format!("Shortcut error: {e:#}"),
-                                        ),
-                                    }
-                                }
-                                if ui.add(ghost_button("Uninstall")).clicked() {
-                                    self.confirm_uninstall_idx = Some(i);
-                                    self.confirm_launch_idx = None;
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(10.0);
+                        ui.add_space(10.0);
+                    }
                 }
+
+                // Always show the "Installed Ones" quick-uninstall section at the bottom of the Homepage
+                ui.add_space(14.0);
+                self.render_installed_ones_bottom(ui, &installed, &mut to_remove);
             });
 
         if let Some(idx) = to_remove {
@@ -2275,6 +2549,7 @@ impl eframe::App for WinLuxApp {
                                 WizardStep::ReviewAndInstall => self.render_step_review(ui),
                             });
                     }
+                    NavTab::Uninstall => self.render_uninstall_section(ui),
                     NavTab::Settings => self.render_settings(ui),
                 }
             });
@@ -2502,6 +2777,13 @@ fn success_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).size(12.0).strong().color(Color32::WHITE))
         .fill(COL_SUCCESS_BG)
         .stroke(Stroke::new(1.0_f32, COL_SUCCESS))
+        .corner_radius(CornerRadius::same(7))
+}
+
+fn warning_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.0).strong().color(Color32::WHITE))
+        .fill(COL_WARNING_BG)
+        .stroke(Stroke::new(1.0_f32, COL_WARNING))
         .corner_radius(CornerRadius::same(7))
 }
 
