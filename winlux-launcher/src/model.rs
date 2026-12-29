@@ -423,7 +423,7 @@ impl WinLuxState {
             errs.push("Distro name cannot be empty.".to_string());
         }
         if self.mode == InstallMode::LoopNtfs && self.install_folder.trim().is_empty() {
-            errs.push("Install folder cannot be empty.".to_string());
+            errs.push("Choose an install destination folder in Step 2.".to_string());
         }
         if self.mode == InstallMode::DedicatedDrive && self.selected_disk_number.is_none() {
             errs.push("Select a non-Windows physical disk in Step 2.".to_string());

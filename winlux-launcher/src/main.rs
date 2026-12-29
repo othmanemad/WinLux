@@ -141,8 +141,9 @@ impl WinLuxApp {
         {
             state.target_drive = vol.letter.clone();
             state.host_uuid = vol.uuid.clone();
-            state.install_folder = format!("{}:\\WinLux\\{}", vol.letter, state.distro_id);
         }
+        // Default source is ISO — do not prefill destination folder so user chooses it.
+        state.install_folder.clear();
 
         let mut icons = HashMap::new();
         for entry in &catalog {
@@ -204,7 +205,20 @@ impl WinLuxApp {
         self.state.distro_name = e.name.clone();
         self.state.hostname = e.default_hostname.clone();
         self.state.size_gib = e.recommended_gib;
-        self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, e.id);
+        if self.state.source_kind == InstallSourceKind::Bundle {
+            self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, e.id);
+        }
+    }
+
+    fn sync_target_drive_from_folder(&mut self, folder: &str) {
+        let bytes = folder.trim().as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let letter = (bytes[0] as char).to_ascii_uppercase().to_string();
+            if let Some(vol) = self.snapshot.volumes.iter().find(|v| v.letter == letter) {
+                self.state.target_drive = vol.letter.clone();
+                self.state.host_uuid = vol.uuid.clone();
+            }
+        }
     }
 
     fn refresh_system(&mut self) {
@@ -1750,7 +1764,9 @@ impl WinLuxApp {
                             }
                         }
                     });
-                if self.state.target_drive != prev_drive {
+                if self.state.target_drive != prev_drive
+                    && self.state.source_kind == InstallSourceKind::Bundle
+                {
                     self.state.install_folder =
                         format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
                 }
@@ -1789,12 +1805,26 @@ impl WinLuxApp {
                             ),
                         );
                         ui.horizontal(|ui| {
-                            ui.label("Install Folder:");
-                            let w = (ui.available_width() - 10.0).max(200.0);
-                            ui.add(
+                            ui.label("Destination Folder:");
+                            let btn_reserve = if cfg!(windows) { 125.0 } else { 12.0 };
+                            let w = (ui.available_width() - btn_reserve).max(180.0);
+                            let edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.state.install_folder)
-                                    .desired_width(w.min(420.0)),
+                                    .desired_width(w.min(400.0))
+                                    .hint_text("Choose destination folder (e.g. D:\\WinLux\\ubuntu)..."),
                             );
+                            if edit.changed() {
+                                let chosen = self.state.install_folder.clone();
+                                self.sync_target_drive_from_folder(&chosen);
+                            }
+                            #[cfg(windows)]
+                            if ui.add(ghost_button("Browse Folder")).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    let chosen = dir.to_string_lossy().to_string();
+                                    self.state.install_folder = chosen.clone();
+                                    self.sync_target_drive_from_folder(&chosen);
+                                }
+                            }
                         });
                         ui.add_space(4.0);
                         egui::ComboBox::from_label("ISO Boot Preset")
@@ -1820,11 +1850,25 @@ impl WinLuxApp {
                     InstallSourceKind::Bundle => {
                         ui.horizontal(|ui| {
                             ui.label("Install Folder:");
-                            let w = (ui.available_width() - 10.0).max(200.0);
-                            ui.add(
+                            let btn_reserve = if cfg!(windows) { 125.0 } else { 12.0 };
+                            let w = (ui.available_width() - btn_reserve).max(180.0);
+                            let edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.state.install_folder)
-                                    .desired_width(w.min(420.0)),
+                                    .desired_width(w.min(400.0))
+                                    .hint_text("Choose install folder (e.g. C:\\WinLux\\arch)..."),
                             );
+                            if edit.changed() {
+                                let chosen = self.state.install_folder.clone();
+                                self.sync_target_drive_from_folder(&chosen);
+                            }
+                            #[cfg(windows)]
+                            if ui.add(ghost_button("Browse Folder")).clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    let chosen = dir.to_string_lossy().to_string();
+                                    self.state.install_folder = chosen.clone();
+                                    self.sync_target_drive_from_folder(&chosen);
+                                }
+                            }
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Root Filesystem:");
@@ -2550,6 +2594,60 @@ impl WinLuxApp {
                                 Err(e) => self.set_toast(ToastKind::Error, format!("{e:#}")),
                             }
                         }
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                surface_card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Frequently Asked Questions (FAQ)")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    let faqs = [
+                        (
+                            "Is WinLux a VM or WSL? Does it run the real Linux kernel?",
+                            "No VM and no WSL. When you click a distro's Desktop icon, your PC performs a one-shot UEFI reboot directly into bare-metal Linux. Windows is completely shut down while you're in Linux, so you get the real Linux kernel and direct hardware/GPU access.",
+                        ),
+                        (
+                            "Will WinLux wipe or repartition my Windows drive?",
+                            "No — in Loop Image mode (the default), WinLux never repartitions or erases any drive. It simply stores files inside the folder you choose. In Dedicated Whole Drive mode, disks containing Windows OS, EFI system, boot, or recovery partitions are permanently locked and verified before any write.",
+                        ),
+                        (
+                            "How do I boot back into Windows after using Linux?",
+                            "Just reboot normally from inside Linux. WinLux registers each distro with /addlast and uses one-shot UEFI bootsequence for launches, so Windows always stays your default OS.",
+                        ),
+                        (
+                            "Why should I disable Windows Fast Startup and Secure Boot?",
+                            "Windows Fast Startup uses hybrid hibernation, leaving your NTFS drive in a dirty state that Linux refuses to mount read-write. Secure Boot blocks stock Linux ISOs and unsigned GRUB loaders — turn it OFF in UEFI/BIOS before booting.",
+                        ),
+                        (
+                            "What is the difference between an ISO image and a WinLux Bundle (.img.zst)?",
+                            "An ISO image (.iso) is the official live/installer image downloaded straight from a distro's website (fastest way to start; optionally pairs with a sparse storage container). A WinLux Bundle (.img.zst) is a prebuilt persistent root filesystem image with first-boot user/hostname setup and auto-run post-install scripts.",
+                        ),
+                        (
+                            "How is WinLux different from Ventoy or a Live USB?",
+                            "Ventoy is great for a portable USB stick, while WinLux lives right on your internal SSD (or secondary drive) with no USB stick, no VM/vtoyboot setup, and no BIOS boot-menu juggling — just a one-click Desktop icon on Windows.",
+                        ),
+                        (
+                            "How do I uninstall a distro cleanly?",
+                            "Open the Installed Ones section at the bottom of the Homepage or the Uninstall tab in the sidebar, click Uninstall, and confirm twice. WinLux removes the UEFI entry, \\EFI\\WinLux-<id>\\ folder, Desktop shortcut, and metadata directory without touching Windows.",
+                        ),
+                    ];
+                    for (q, a) in faqs {
+                        egui::CollapsingHeader::new(RichText::new(q).size(12.5).color(COL_TEXT))
+                            .id_salt(q)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(a).size(12.0).color(COL_MUTED))
+                                        .wrap(),
+                                );
+                                ui.add_space(2.0);
+                            });
                     }
                 });
 
