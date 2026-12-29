@@ -1,18 +1,16 @@
 # CONTEXT.md — WinLux Project Context & Handoff
 
 ## 1. Overview & Goal
-**WinLux** is a universal, open-source **Linux-on-Windows Installer & Multi-Distro Desktop Launcher** ("Wubi 2.0" for UEFI + Secure Boot).
+**WinLux** is a universal, open-source **Linux-on-Windows Installer & Multi-Distro Desktop Launcher** ("Wubi 2.0" for UEFI).
 
-- **Install model:** Resizable Wubi-style loop image inside Windows NTFS (`<Drive>:\WinLux\<id>\<id>.img`, zero repartitioning) **or** dedicated non-Windows drive.
+- **Install model:** Standard **Linux `.iso` image** (GRUB loopback, most common) **or** persistent Wubi-style loop image inside Windows NTFS (`<Drive>:\WinLux\<id>\<id>.img`, zero repartitioning). Dedicated whole-drive flashing is currently **Dry-Run / Config Export only**.
 - **Desktop integration:** Each installed distro gets its own Windows Desktop icon shortcut (`Launch <Distro Name>.lnk` with `<id>.ico`). Double-clicking schedules a one-shot UEFI reboot directly into that distro (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Normal reboots always return straight to Windows.
-- **Distro strategy (v1):** Built-in distro catalog (`catalog/distros.json`) + local `.img.zst` bundle import + open-source reproducible builder scripts (`distro-builder/`).
+- **Distro strategy:** Built-in distro catalog (`catalog/distros.json`) + **`.iso` image boot** (v0.2.0) + local `.img.zst` bundle import + open-source reproducible builder scripts (`distro-builder/`).
 - **Origin:** Generalized from the proven Wubi-style UEFI loop-boot architecture developed for PengVIn OS, kept 100% standalone and distro-agnostic.
 
 ---
 
 ## 2. Repository Structure
-
-Root: `/home/govind/.gemini/antigravity/scratch/winlux` (`git init -b main`, MIT license, ready for GitHub)
 
 | Path | Purpose |
 | :--- | :--- |
@@ -25,14 +23,14 @@ Root: `/home/govind/.gemini/antigravity/scratch/winlux` (`git init -b main`, MIT
 | `assets/icons/` | Generated 128×128 RGBA `.png` + multi-size Windows `.ico` icons (8 emblems incl. `winlux`) |
 | `distro-builder/common/` | Generalized `winlux-loop.{install,hook}`, `winlux-firstboot.{py,service}`, `build-efi.sh` |
 | `distro-builder/arch-cachyos/` | Reproducible `build-distro.sh` + `packages-minimal.txt` for Arch & CachyOS |
-| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`) |
+| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`, `v0.2.0`) |
 
 ### `winlux-launcher/src/` Modules
-- **`main.rs`**: Dark UI with sidebar navigation (`Installed Distros`, `Install Distro`, `Settings & Tools`), embedded distro icon textures, 3-step install wizard, dry-run JSON exporter, live progress bar + log viewer.
+- **`main.rs`**: Deep Slate UI (`980×660`), sidebar with `v0.2.0` pill + installed count + System Health card, empty-state "How It Works" strip, inline Reboot/Uninstall confirmations, left-to-right 3-step install wizard (`Distro & Source` → `Storage & Options` → `Review & Install`), ISO & Bundle source switcher, family filter pills, free-space bars, color-coded toast banner, pre-flight checklist, dry-run JSON exporter, live progress bar + log console, and one-click Fast Startup toggle.
 - **`catalog.rs`**: Loads `catalog/distros.json` (with embedded `include_str!` fallback) and embedded PNG/ICO icon bytes.
-- **`model.rs`**: `InstallMode`, `WinLuxInstallConfig`, `BundleManifest`, `InstalledDistro`, `WinLuxState`, `sanitize_id()`, `validate()`, `generate_grub_cfg()`, and 5 unit tests.
-- **`sysprobe.rs`**: Cross-platform volume/disk probe (real PowerShell/WMI on Windows; preview mock on Linux), `probe_bundle_dir()`, and `scan_installed_distros()` (supports `WINLUX_PREVIEW_ROOT` on Linux for testing dashboard cards).
-- **`deploy.rs`**: Extracts `.img.zst` with progress updates, writes `install.json` + `winlux-meta.json` + `<id>.ico`, registers `\EFI\WinLux-<id>\` + BCD entry (`/addlast`), generates safe `WINLUX_SELF` `.cmd` launcher, creates OneDrive-safe Desktop `.lnk`, plus `launch_distro()`, `repair_desktop_shortcut()`, and `uninstall_distro()`.
+- **`model.rs`**: `InstallMode`, `InstallSourceKind` (`Iso` / `Bundle`, backwards-compatible serde default `Bundle`), `IsoBootPreset` (`Auto`, `LoopbackCfg`, `UbuntuCasper`, `ArchIso`, `FedoraDracut`, `DebianLive`), `IsoProbeInfo`, `WinLuxInstallConfig`, `BundleManifest`, `InstalledDistro`, `WinLuxState`, `generate_grub_cfg()`, `generate_iso_grub_cfg()`, and 9 unit tests.
+- **`sysprobe.rs`**: Real Windows volume probing including **16-hex NTFS Volume Serial UUID** (`fsutil fsinfo ntfsinfo`), `probe_iso_file()` (`Mount-DiskImage` inspection with guaranteed `Dismount-DiskImage`), `find_bundled_grub_efi()`, `probe_bundle_dir()`, `disable_fast_startup()`, and `scan_installed_distros()`.
+- **`deploy.rs`**: `deploy_iso_distro()` (copy with progress or in-place, standalone GRUB EFI or ISO-extracted fallback, ESP + BCD `/addlast`, Desktop `.lnk`), `deploy_distro()` (`.img.zst` loop extraction), `launch_distro()`, `repair_desktop_shortcut()`, and `uninstall_distro()`.
 
 ---
 
@@ -40,9 +38,9 @@ Root: `/home/govind/.gemini/antigravity/scratch/winlux` (`git init -b main`, MIT
 
 ```text
 <Drive>:\WinLux\<distro-id>\
-├── <distro-id>.img            # Persistent ext4/btrfs root filesystem
+├── <distro-id>.iso (or .img)  # Bootable ISO image or persistent ext4/btrfs root filesystem
 ├── <distro-id>.ico            # Distro icon for Windows Desktop shortcut
-├── install.json               # First-boot provisioning config
+├── install.json               # Provisioning / ISO config
 ├── winlux-meta.json           # Dashboard metadata (scanned by WinLux)
 ├── boot-guid.txt              # Registered UEFI firmware boot entry GUID
 ├── grub.cfg                   # Backup copy of generated GRUB config
@@ -50,26 +48,25 @@ Root: `/home/govind/.gemini/antigravity/scratch/winlux` (`git init -b main`, MIT
 
 <ESP>:\EFI\WinLux-<distro-id>\
 ├── grubx64.efi                # Standalone GRUB UEFI loader (or shimx64.efi + mmx64.efi + signed payload)
-└── grub.cfg                   # UUID-anchored loop/dedicated-drive boot entry
+└── grub.cfg                   # UUID-anchored ISO loopback or persistent loop boot entry
 ```
 
-### Universal Bundle Format (for Importing into WinLux)
-Required: `rootfs.img.zst`, `winlux-manifest.json`, `winlux-grubx64.efi`.
-Optional: `<distro-id>.ico`, and Secure Boot payload (`shimx64.efi`, `mmx64.efi`, `winlux-mok.cer`, `vmlinuz`, `initramfs.img`).
+### Supported Sources
+1. **Standard `.iso` Image:** Any official UEFI Linux ISO (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live). Optionally supply a standalone NTFS-capable `winlux-grubx64.efi` if the ISO's built-in EFI loader lacks NTFS/loopback modules.
+2. **Universal `.img.zst` Bundle:** Required: `rootfs.img.zst`, `winlux-manifest.json`, `winlux-grubx64.efi`. Optional: `<distro-id>.ico`, and Secure Boot payload (`shimx64.efi`, `mmx64.efi`, `winlux-mok.cer`, `vmlinuz`, `initramfs.img`).
 
 ---
 
-## 4. Current Verified State
-- **Builder & catalog validation:** `bash -n`, `py_compile`, and `jq .` all pass.
-- **Unit tests:** `cargo test` → **5 passed, 0 failed** (zero compiler warnings).
-- **Linux release build:** `winlux-launcher/target/release/WinLux` built cleanly (zero warnings).
-- **Windows release build:** Cross-compiled `WinLux.exe` (`x86_64-pc-windows-msvc` via `cargo-xwin`, embedded `requireAdministrator` UAC + GUI subsystem + icon resource via `windres`) and copied to `~/Downloads/WinLux.exe`.
-- **GUI smoke test:** `timeout 3 ./target/release/WinLux` on Wayland → **exit code 124** (rendered cleanly, zero panics/errors).
-- **Git:** `git init -b main`, remote `origin` set to `https://github.com/pittyright-sudo/WinLux.git`.
+## 4. Current Verified State (`v0.2.0`)
+- **Version:** `0.2.0` (`winlux-launcher/Cargo.toml`)
+- **Unit tests:** `cargo test` in `winlux-launcher/` (9 tests covering ID sanitization, loop/ISO paths, validation, GRUB bundle/ISO presets, serialization, and legacy metadata backwards compatibility).
+- **Windows release build:** Native MSVC build `winlux-launcher/target/release/WinLux.exe` (with embedded `winlux.ico` + `requireAdministrator` manifest).
+- **Release packaging:** `WinLux.exe`, `WinLux-v0.2.0-win64.zip`, `SHA256SUMS.txt`.
 
 ---
 
 ## 5. Planned Next Steps
-1. **Test `WinLux.exe` end-to-end on real Windows** (install, Desktop `.lnk` icon, one-shot reboot, uninstall).
-2. **Expand `distro-builder/`** with `debian-ubuntu/` (debootstrap) and `fedora/` (`dnf --installroot`) templates + real distro SVG→ICO branding assets.
-3. **Optional:** Implement dedicated-drive partitioning/formatting in `deploy.rs` and online release bundle downloads with SHA-256 verification.
+1. **Test `WinLux.exe` v0.2.0 end-to-end on real Windows** with Ubuntu, Arch/CachyOS, and Fedora ISOs (copy & in-place modes, Desktop `.lnk` icon, one-shot reboot, uninstall).
+2. **Optional:** Bundle a prebuilt NTFS-capable standalone `winlux-grubx64.efi` beside `WinLux.exe` so stock ISOs whose built-in EFI loader lacks NTFS modules boot out of the box.
+3. **Expand `distro-builder/`** with `debian-ubuntu/` (debootstrap) and `fedora/` (`dnf --installroot`) templates.
+4. **Optional:** Implement dedicated-drive partitioning/formatting in `deploy.rs` and online release bundle downloads with SHA-256 verification.

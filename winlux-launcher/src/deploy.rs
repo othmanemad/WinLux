@@ -1,5 +1,8 @@
 use crate::catalog::DistroEntry;
-use crate::model::{generate_grub_cfg, InstallMode, InstalledDistro, WinLuxState};
+use crate::model::{
+    generate_grub_cfg, generate_iso_grub_cfg, InstallMode, InstallSourceKind, InstalledDistro,
+    IsoProbeInfo, WinLuxState,
+};
 use crate::sysprobe::BundleArtifacts;
 use anyhow::{Context, Result};
 #[cfg(windows)]
@@ -59,12 +62,47 @@ pub fn extract_zst_to_file(src: &Path, dst: &Path, tx: &Sender<DeployEvent>) -> 
             last_pct = est;
             let _ = tx.send(DeployEvent::Progress {
                 frac: 0.10 + (est as f32 / 100.0) * 0.60,
-                label: format!("Extracting root filesystem ({:.2} GiB)...", written as f64 / 1e9),
+                label: format!(
+                    "Extracting root filesystem ({:.2} GiB)...",
+                    written as f64 / (1024.0 * 1024.0 * 1024.0)
+                ),
             });
         }
     }
     out_file.flush()?;
     Ok(written)
+}
+
+fn copy_file_with_progress(src: &Path, dst: &Path, tx: &Sender<DeployEvent>) -> Result<u64> {
+    let total = fs::metadata(src)?.len().max(1);
+    let mut in_file = File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let mut out_file = File::create(dst).with_context(|| format!("create {}", dst.display()))?;
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut copied: u64 = 0;
+    let mut last_pct: u32 = 0;
+    loop {
+        let n = in_file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out_file.write_all(&buf[..n])?;
+        copied += n as u64;
+        let pct = ((copied as f64 / total as f64).min(1.0) * 100.0) as u32;
+        if pct >= last_pct + 2 || copied == total {
+            last_pct = pct;
+            let _ = tx.send(DeployEvent::Progress {
+                frac: 0.10 + (pct as f32 / 100.0) * 0.62,
+                label: format!(
+                    "Copying ISO image ({:.2} / {:.2} GiB — {}%)...",
+                    copied as f64 / (1024.0 * 1024.0 * 1024.0),
+                    total as f64 / (1024.0 * 1024.0 * 1024.0),
+                    pct
+                ),
+            });
+        }
+    }
+    out_file.flush()?;
+    Ok(copied)
 }
 
 pub fn deploy_distro(
@@ -77,6 +115,155 @@ pub fn deploy_distro(
         let _ = tx.send(DeployEvent::Log(format!("ERROR: {err:#}")));
         let _ = tx.send(DeployEvent::Failed(format!("{err:#}")));
     }
+}
+
+pub fn deploy_iso_distro(
+    state: WinLuxState,
+    entry: DistroEntry,
+    iso_info: IsoProbeInfo,
+    tx: Sender<DeployEvent>,
+) {
+    if let Err(err) = deploy_iso_inner(&state, &entry, &iso_info, &tx) {
+        let _ = tx.send(DeployEvent::Log(format!("ERROR: {err:#}")));
+        let _ = tx.send(DeployEvent::Failed(format!("{err:#}")));
+    }
+}
+
+fn deploy_iso_inner(
+    state: &WinLuxState,
+    entry: &DistroEntry,
+    iso_info: &IsoProbeInfo,
+    tx: &Sender<DeployEvent>,
+) -> Result<()> {
+    let src_iso = PathBuf::from(state.iso_source_path.trim());
+    if !src_iso.is_file() {
+        anyhow::bail!("ISO file not found: {}", src_iso.display());
+    }
+
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 0.05,
+        label: "Preparing installation directory...".to_string(),
+    });
+    let install_dir = PathBuf::from(&state.install_folder);
+    fs::create_dir_all(&install_dir)
+        .with_context(|| format!("create {}", install_dir.display()))?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Install dir: {}",
+        install_dir.display()
+    )));
+
+    // 1. Save distro icon for Desktop shortcut
+    let ico_dst = install_dir.join(format!("{}.ico", state.distro_id));
+    fs::write(&ico_dst, entry.icon_ico_bytes())?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Saved distro icon: {}",
+        ico_dst.display()
+    )));
+
+    // 2. Write install.json
+    let cfg_json = serde_json::to_string_pretty(&state.to_install_config())?;
+    fs::write(install_dir.join("install.json"), cfg_json)?;
+
+    // 3. Copy ISO if requested, otherwise reference it in-place
+    let dst_iso_path = PathBuf::from(state.iso_windows_path());
+    let iso_bytes = if state.iso_copy_to_install_dir {
+        if src_iso != dst_iso_path {
+            let _ = tx.send(DeployEvent::Log(format!(
+                "Copying ISO: {} -> {}",
+                src_iso.display(),
+                dst_iso_path.display()
+            )));
+            copy_file_with_progress(&src_iso, &dst_iso_path, tx)?
+        } else {
+            fs::metadata(&src_iso)?.len()
+        }
+    } else {
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Using ISO in-place: {}",
+            src_iso.display()
+        )));
+        fs::metadata(&src_iso)?.len()
+    };
+    let size_gib = ((iso_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64).max(1);
+
+    // 4. Generate GRUB loopback config
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 0.78,
+        label: "Generating UEFI GRUB ISO configuration...".to_string(),
+    });
+    let grub_cfg = generate_iso_grub_cfg(state, iso_info);
+    fs::write(install_dir.join("grub.cfg"), &grub_cfg)?;
+
+    let efi_dir_name = state.efi_dir_name();
+    let launcher_cmd = install_dir.join(format!("Launch {}.cmd", state.distro_name));
+
+    #[cfg(windows)]
+    let (boot_guid, desktop_shortcut) = {
+        let grub_efi_path = resolve_iso_grub_efi(&src_iso, iso_info, &install_dir, tx)?;
+        let guid = install_iso_efi_and_bcd(state, &grub_efi_path, &grub_cfg, &efi_dir_name, tx)?;
+        fs::write(install_dir.join("boot-guid.txt"), &guid)?;
+        fs::write(
+            &launcher_cmd,
+            build_launch_cmd_script(&state.distro_name, &guid),
+        )?;
+        let sc = if state.add_desktop_icon {
+            let created =
+                create_windows_desktop_shortcut(&state.distro_name, &launcher_cmd, &ico_dst)
+                    .context("create Desktop shortcut")?;
+            let _ = tx.send(DeployEvent::Log(format!(
+                "Created Windows Desktop shortcut: {created}"
+            )));
+            Some(created)
+        } else {
+            None
+        };
+        (Some(guid), sc)
+    };
+
+    #[cfg(not(windows))]
+    let (boot_guid, desktop_shortcut): (Option<String>, Option<String>) = {
+        let _ = &efi_dir_name;
+        fs::write(
+            &launcher_cmd,
+            build_launch_cmd_script(&state.distro_name, "{PREVIEW-GUID-0000}"),
+        )?;
+        let _ = tx.send(DeployEvent::Log(
+            "Preview (non-Windows): skipped ESP mount, bcdedit, and Desktop .lnk creation."
+                .to_string(),
+        ));
+        (None, None)
+    };
+
+    let meta = InstalledDistro {
+        distro_id: state.distro_id.clone(),
+        distro_name: state.distro_name.clone(),
+        source_kind: InstallSourceKind::Iso,
+        iso_path: Some(dst_iso_path.to_string_lossy().to_string()),
+        mode: state.mode,
+        drive_letter: state.target_drive.clone(),
+        install_dir: state.install_folder.clone(),
+        loop_image_path: None,
+        size_gib,
+        root_fs: "iso9660".to_string(),
+        efi_dir: format!("\\EFI\\{efi_dir_name}"),
+        boot_guid,
+        icon_path: ico_dst.to_string_lossy().to_string(),
+        launcher_cmd: launcher_cmd.to_string_lossy().to_string(),
+        desktop_shortcut,
+        secure_boot: false,
+        installed_at: format_timestamp(),
+    };
+    fs::write(
+        install_dir.join("winlux-meta.json"),
+        serde_json::to_string_pretty(&meta)?,
+    )?;
+
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 1.0,
+        label: format!("{} ISO configured and ready!", state.distro_name),
+    });
+    let _ = tx.send(DeployEvent::Finished(meta));
+    Ok(())
 }
 
 fn deploy_inner(
@@ -161,18 +348,18 @@ fn deploy_inner(
     let (boot_guid, desktop_shortcut) = {
         let guid = install_efi_and_bcd(state, grub_efi, artifacts, &grub_cfg, &efi_dir_name, tx)?;
         fs::write(install_dir.join("boot-guid.txt"), &guid)?;
-        fs::write(&launcher_cmd, build_launch_cmd_script(&state.distro_name, &guid))?;
+        fs::write(
+            &launcher_cmd,
+            build_launch_cmd_script(&state.distro_name, &guid),
+        )?;
         let sc = if state.add_desktop_icon {
-            let created = create_windows_desktop_shortcut(
-                &state.distro_name,
-                &launcher_cmd,
-                &ico_dst,
-            ).ok();
+            let created =
+                create_windows_desktop_shortcut(&state.distro_name, &launcher_cmd, &ico_dst)
+                    .context("create Desktop shortcut")?;
             let _ = tx.send(DeployEvent::Log(format!(
-                "Created Windows Desktop shortcut for {}",
-                state.distro_name
+                "Created Windows Desktop shortcut: {created}"
             )));
-            created
+            Some(created)
         } else {
             None
         };
@@ -196,6 +383,8 @@ fn deploy_inner(
     let meta = InstalledDistro {
         distro_id: state.distro_id.clone(),
         distro_name: state.distro_name.clone(),
+        source_kind: InstallSourceKind::Bundle,
+        iso_path: None,
         mode: state.mode,
         drive_letter: state.target_drive.clone(),
         install_dir: state.install_folder.clone(),
@@ -232,6 +421,56 @@ fn format_timestamp() -> String {
 }
 
 #[cfg(windows)]
+fn resolve_iso_grub_efi(
+    src_iso: &Path,
+    iso_info: &IsoProbeInfo,
+    install_dir: &Path,
+    tx: &Sender<DeployEvent>,
+) -> Result<PathBuf> {
+    if let Some(ext) = &iso_info.external_grub_efi {
+        if ext.is_file() {
+            let _ = tx.send(DeployEvent::Log(format!(
+                "Using NTFS-capable GRUB EFI: {}",
+                ext.display()
+            )));
+            return Ok(ext.clone());
+        }
+    }
+
+    let out_efi = install_dir.join("grubx64.efi");
+    let iso_esc = src_iso.to_string_lossy().replace('\'', "''");
+    let out_esc = out_efi.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $p = '{iso_esc}'\n\
+         $dst = '{out_esc}'\n\
+         $img = $null\n\
+         try {{\n\
+           $img = Mount-DiskImage -ImagePath $p -PassThru -StorageType ISO\n\
+           $vol = $img | Get-Volume\n\
+           $drv = $vol.DriveLetter\n\
+           if (-not $drv) {{ throw 'ISO did not mount with a drive letter' }}\n\
+           $root = \"$drv`:\"\n\
+           if (Test-Path \"$root\\EFI\\BOOT\\grubx64.efi\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\grubx64.efi\" $dst; Write-Output 'grubx64.efi' }}\n\
+           elseif (Test-Path \"$root\\EFI\\BOOT\\BOOTX64.EFI\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\BOOTX64.EFI\" $dst; Write-Output 'BOOTX64.EFI' }}\n\
+           else {{ throw 'No EFI loader found inside ISO (\\EFI\\BOOT\\grubx64.efi or BOOTX64.EFI)' }}\n\
+         }} finally {{\n\
+           if ($img) {{ Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null }}\n\
+         }}"
+    );
+    let copied = run_cmd(
+        "powershell.exe",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
+    )
+    .context("extract EFI loader from ISO (provide a standalone winlux-grubx64.efi in Step 1 if needed)")?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Extracted {copied} from ISO -> {}",
+        out_efi.display()
+    )));
+    Ok(out_efi)
+}
+
+#[cfg(windows)]
 fn run_cmd(prog: &str, args: &[&str]) -> Result<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -250,6 +489,43 @@ fn run_cmd(prog: &str, args: &[&str]) -> Result<String> {
 }
 
 #[cfg(windows)]
+fn install_iso_efi_and_bcd(
+    state: &WinLuxState,
+    grub_efi: &Path,
+    grub_cfg: &str,
+    efi_dir_name: &str,
+    tx: &Sender<DeployEvent>,
+) -> Result<String> {
+    let esp_letter = "W:";
+    run_cmd("mountvol", &[esp_letter, "/s"])?;
+    let efi_dst = PathBuf::from(format!("{esp_letter}\\EFI\\{efi_dir_name}"));
+    let result = (|| -> Result<String> {
+        fs::create_dir_all(&efi_dst)?;
+        fs::write(efi_dst.join("grub.cfg"), grub_cfg)?;
+        fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
+        let efi_path_rel = format!("\\EFI\\{efi_dir_name}\\grubx64.efi");
+        let desc = format!("WinLux - {}", state.distro_name);
+        let out = run_cmd("bcdedit", &["/copy", "{bootmgr}", "/d", &desc])?;
+        let guid = out
+            .split(|c| c == '{' || c == '}')
+            .nth(1)
+            .map(|g| format!("{{{g}}}"))
+            .context("parse GUID from bcdedit")?;
+        run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])?;
+        let _ = run_cmd(
+            "bcdedit",
+            &["/set", "{fwbootmgr}", "displayorder", &guid, "/addlast"],
+        );
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Registered UEFI entry {guid} -> {efi_path_rel}"
+        )));
+        Ok(guid)
+    })();
+    let _ = run_cmd("mountvol", &[esp_letter, "/d"]);
+    result
+}
+
+#[cfg(windows)]
 fn install_efi_and_bcd(
     state: &WinLuxState,
     grub_efi: &Path,
@@ -265,11 +541,23 @@ fn install_efi_and_bcd(
         fs::create_dir_all(&efi_dst)?;
         fs::write(efi_dst.join("grub.cfg"), grub_cfg)?;
         let efi_path_rel = if state.secure_boot && artifacts.has_secure_boot() {
-            fs::copy(artifacts.shim_efi.as_ref().unwrap(), efi_dst.join("shimx64.efi"))?;
-            fs::copy(artifacts.mm_efi.as_ref().unwrap(), efi_dst.join("mmx64.efi"))?;
+            fs::copy(
+                artifacts.shim_efi.as_ref().unwrap(),
+                efi_dst.join("shimx64.efi"),
+            )?;
+            fs::copy(
+                artifacts.mm_efi.as_ref().unwrap(),
+                efi_dst.join("mmx64.efi"),
+            )?;
             fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
-            fs::copy(artifacts.vmlinuz.as_ref().unwrap(), efi_dst.join("vmlinuz"))?;
-            fs::copy(artifacts.initramfs.as_ref().unwrap(), efi_dst.join("initramfs.img"))?;
+            fs::copy(
+                artifacts.vmlinuz.as_ref().unwrap(),
+                efi_dst.join("vmlinuz"),
+            )?;
+            fs::copy(
+                artifacts.initramfs.as_ref().unwrap(),
+                efi_dst.join("initramfs.img"),
+            )?;
             format!("\\EFI\\{efi_dir_name}\\shimx64.efi")
         } else {
             fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
@@ -283,8 +571,13 @@ fn install_efi_and_bcd(
             .map(|g| format!("{{{g}}}"))
             .context("parse GUID from bcdedit")?;
         run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])?;
-        let _ = run_cmd("bcdedit", &["/set", "{fwbootmgr}", "displayorder", &guid, "/addlast"]);
-        let _ = tx.send(DeployEvent::Log(format!("Registered UEFI entry {guid} -> {efi_path_rel}")));
+        let _ = run_cmd(
+            "bcdedit",
+            &["/set", "{fwbootmgr}", "displayorder", &guid, "/addlast"],
+        );
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Registered UEFI entry {guid} -> {efi_path_rel}"
+        )));
         Ok(guid)
     })();
     let _ = run_cmd("mountvol", &[esp_letter, "/d"]);
@@ -310,9 +603,16 @@ fn create_windows_desktop_shortcut(
         name = distro_name.replace('\'', "''"),
         target = target_cmd.to_string_lossy().replace('\'', "''"),
         icon = icon_ico.to_string_lossy().replace('\'', "''"),
-        wd = target_cmd.parent().unwrap_or(Path::new("C:\\")).to_string_lossy().replace('\'', "''"),
+        wd = target_cmd
+            .parent()
+            .unwrap_or(Path::new("C:\\"))
+            .to_string_lossy()
+            .replace('\'', "''"),
     );
-    run_cmd("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+    run_cmd(
+        "powershell.exe",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps],
+    )
 }
 
 pub fn launch_distro(info: &InstalledDistro) -> Result<String> {

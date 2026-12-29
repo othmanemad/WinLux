@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallMode {
@@ -11,9 +12,107 @@ pub enum InstallMode {
 impl InstallMode {
     pub fn label(self) -> &'static str {
         match self {
-            InstallMode::LoopNtfs => "Wubi-Style Loop Image (inside Windows drive)",
-            InstallMode::DedicatedDrive => "Dedicated Whole Drive (non-Windows SSD/USB)",
+            InstallMode::LoopNtfs => "Loop Image on Windows Drive (No Repartitioning)",
+            InstallMode::DedicatedDrive => "Dedicated Whole Drive (Non-Windows SSD/USB)",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum InstallSourceKind {
+    #[serde(rename = "iso")]
+    Iso,
+    #[default]
+    #[serde(rename = "bundle")]
+    Bundle,
+}
+
+impl InstallSourceKind {
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            InstallSourceKind::Iso => "ISO",
+            InstallSourceKind::Bundle => "Persistent Loop",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IsoBootPreset {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "loopback-cfg")]
+    LoopbackCfg,
+    #[serde(rename = "ubuntu-casper")]
+    UbuntuCasper,
+    #[serde(rename = "arch-iso")]
+    ArchIso,
+    #[serde(rename = "fedora-dracut")]
+    FedoraDracut,
+    #[serde(rename = "debian-live")]
+    DebianLive,
+}
+
+impl IsoBootPreset {
+    pub fn all() -> &'static [IsoBootPreset] {
+        &[
+            IsoBootPreset::Auto,
+            IsoBootPreset::LoopbackCfg,
+            IsoBootPreset::UbuntuCasper,
+            IsoBootPreset::ArchIso,
+            IsoBootPreset::FedoraDracut,
+            IsoBootPreset::DebianLive,
+        ]
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            IsoBootPreset::Auto => "auto",
+            IsoBootPreset::LoopbackCfg => "loopback-cfg",
+            IsoBootPreset::UbuntuCasper => "ubuntu-casper",
+            IsoBootPreset::ArchIso => "arch-iso",
+            IsoBootPreset::FedoraDracut => "fedora-dracut",
+            IsoBootPreset::DebianLive => "debian-live",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IsoBootPreset::Auto => "Auto-detect",
+            IsoBootPreset::LoopbackCfg => "loopback.cfg (Standard)",
+            IsoBootPreset::UbuntuCasper => "Ubuntu / Mint (Casper)",
+            IsoBootPreset::ArchIso => "Arch / CachyOS (archiso)",
+            IsoBootPreset::FedoraDracut => "Fedora (Dracut Live)",
+            IsoBootPreset::DebianLive => "Debian Live",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct IsoProbeInfo {
+    pub iso_path: PathBuf,
+    pub file_size_bytes: u64,
+    pub volume_label: String,
+    pub detected_preset: IsoBootPreset,
+    pub detected_distro_id: Option<String>,
+    pub kernel_path: Option<String>,
+    pub initrd_path: Option<String>,
+    pub has_loopback_cfg: bool,
+    pub efi_loader_in_iso: Option<String>,
+    pub external_grub_efi: Option<PathBuf>,
+}
+
+impl IsoProbeInfo {
+    pub fn is_ready(&self) -> bool {
+        self.iso_path.is_file()
+            && self.file_size_bytes > 0
+            && (self.external_grub_efi.is_some()
+                || self.efi_loader_in_iso.is_some()
+                || cfg!(not(windows)))
+    }
+
+    pub fn size_gib(&self) -> f64 {
+        self.file_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
     }
 }
 
@@ -22,6 +121,8 @@ pub struct WinLuxInstallConfig {
     pub version: u32,
     pub distro_id: String,
     pub distro_name: String,
+    #[serde(default)]
+    pub source_kind: InstallSourceKind,
     pub install: InstallSection,
     pub linux: LinuxSection,
     pub desktop_shortcut: bool,
@@ -38,6 +139,8 @@ pub struct InstallSection {
     pub host_drive_letter: Option<String>,
     pub host_mountpoint: String,
     pub loop_image_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iso_boot_preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +174,10 @@ pub struct BundleManifest {
 pub struct InstalledDistro {
     pub distro_id: String,
     pub distro_name: String,
+    #[serde(default)]
+    pub source_kind: InstallSourceKind,
+    #[serde(default)]
+    pub iso_path: Option<String>,
     pub mode: InstallMode,
     pub drive_letter: String,
     pub install_dir: String,
@@ -90,6 +197,11 @@ pub struct InstalledDistro {
 pub struct WinLuxState {
     pub distro_id: String,
     pub distro_name: String,
+    pub source_kind: InstallSourceKind,
+    pub iso_boot_preset: IsoBootPreset,
+    pub iso_copy_to_install_dir: bool,
+    pub iso_source_path: String,
+    pub selected_disk_number: Option<u32>,
     pub mode: InstallMode,
     pub target_drive: String,
     pub install_folder: String,
@@ -112,6 +224,11 @@ impl WinLuxState {
         Self {
             distro_id: safe_id.clone(),
             distro_name: name.to_string(),
+            source_kind: InstallSourceKind::Iso,
+            iso_boot_preset: IsoBootPreset::Auto,
+            iso_copy_to_install_dir: true,
+            iso_source_path: String::new(),
+            selected_disk_number: None,
             mode: InstallMode::LoopNtfs,
             target_drive: "C".to_string(),
             install_folder: format!("C:\\WinLux\\{safe_id}"),
@@ -138,12 +255,25 @@ impl WinLuxState {
     }
 
     pub fn loop_image_linux_rel_path(&self) -> String {
-        let full = self.loop_image_windows_path();
-        if let Some(rest) = full.get(3..) {
-            format!("/{}", rest.replace('\\', "/").trim_start_matches('/'))
+        win_path_to_linux_rel(&self.loop_image_windows_path())
+            .unwrap_or_else(|| format!("/WinLux/{}/{}.img", self.distro_id, self.distro_id))
+    }
+
+    pub fn iso_windows_path(&self) -> String {
+        if self.iso_copy_to_install_dir {
+            format!(
+                "{}\\{}.iso",
+                self.install_folder.trim_end_matches('\\'),
+                self.distro_id
+            )
         } else {
-            format!("/WinLux/{}/{}.img", self.distro_id, self.distro_id)
+            self.iso_source_path.trim().to_string()
         }
+    }
+
+    pub fn iso_linux_rel_path(&self) -> String {
+        win_path_to_linux_rel(&self.iso_windows_path())
+            .unwrap_or_else(|| format!("/WinLux/{}/{}.iso", self.distro_id, self.distro_id))
     }
 
     pub fn efi_dir_name(&self) -> String {
@@ -158,45 +288,81 @@ impl WinLuxState {
         if self.distro_name.trim().is_empty() {
             errs.push("Distro name cannot be empty.".to_string());
         }
-        if self.size_gib < 8 {
-            errs.push("Allocated disk size must be at least 8 GiB.".to_string());
-        }
-        let u = self.username.trim();
-        if u.is_empty() || !u.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            || !u.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-        {
-            errs.push("Linux username must start with a lowercase letter/underscore and contain only lowercase letters, digits, '_' or '-'.".to_string());
-        }
-        let h = self.hostname.trim();
-        if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            errs.push("Hostname may contain only letters, digits, and hyphens.".to_string());
-        }
-        if self.root_fs != "ext4" && self.root_fs != "btrfs" {
-            errs.push("Root filesystem must be ext4 or btrfs.".to_string());
-        }
         if self.mode == InstallMode::LoopNtfs && self.install_folder.trim().is_empty() {
             errs.push("Install folder cannot be empty.".to_string());
+        }
+
+        match self.source_kind {
+            InstallSourceKind::Iso => {
+                let p = self.iso_source_path.trim();
+                if p.is_empty() {
+                    errs.push("Select a Linux .iso image file in Step 1.".to_string());
+                } else if !p.to_ascii_lowercase().ends_with(".iso") {
+                    errs.push("Selected image path must end with .iso.".to_string());
+                }
+            }
+            InstallSourceKind::Bundle => {
+                if self.size_gib < 8 {
+                    errs.push("Allocated disk size must be at least 8 GiB.".to_string());
+                }
+                let u = self.username.trim();
+                if u.is_empty()
+                    || !u
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+                    || !u
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+                {
+                    errs.push("Linux username must start with a lowercase letter/underscore and contain only lowercase letters, digits, '_' or '-'.".to_string());
+                }
+                let h = self.hostname.trim();
+                if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    errs.push("Hostname may contain only letters, digits, and hyphens.".to_string());
+                }
+                if self.root_fs != "ext4" && self.root_fs != "btrfs" {
+                    errs.push("Root filesystem must be ext4 or btrfs.".to_string());
+                }
+            }
         }
         errs
     }
 
     pub fn to_install_config(&self) -> WinLuxInstallConfig {
+        let (size_gib, root_fs, loop_image_path, iso_boot_preset) = match self.source_kind {
+            InstallSourceKind::Iso => (
+                self.size_gib,
+                "iso9660".to_string(),
+                Some(self.iso_linux_rel_path()),
+                Some(self.iso_boot_preset.id().to_string()),
+            ),
+            InstallSourceKind::Bundle => (
+                self.size_gib,
+                self.root_fs.clone(),
+                match self.mode {
+                    InstallMode::LoopNtfs => Some(self.loop_image_linux_rel_path()),
+                    InstallMode::DedicatedDrive => None,
+                },
+                None,
+            ),
+        };
+
         WinLuxInstallConfig {
-            version: 1,
+            version: 2,
             distro_id: self.distro_id.clone(),
             distro_name: self.distro_name.clone(),
+            source_kind: self.source_kind,
             install: InstallSection {
                 mode: self.mode,
-                size_gib: self.size_gib,
-                root_fs: self.root_fs.clone(),
+                size_gib,
+                root_fs,
                 host_partition_uuid: self.host_uuid.clone(),
                 host_fstype: Some(self.host_fstype.clone()),
                 host_drive_letter: Some(self.target_drive.clone()),
                 host_mountpoint: "/mnt/host".to_string(),
-                loop_image_path: match self.mode {
-                    InstallMode::LoopNtfs => Some(self.loop_image_linux_rel_path()),
-                    InstallMode::DedicatedDrive => None,
-                },
+                loop_image_path,
+                iso_boot_preset,
             },
             linux: LinuxSection {
                 username: self.username.trim().to_string(),
@@ -210,12 +376,35 @@ impl WinLuxState {
     }
 }
 
+pub fn win_path_to_linux_rel(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        let rest = &trimmed[3..];
+        Some(format!("/{}", rest.replace('\\', "/").trim_start_matches('/')))
+    } else if trimmed.starts_with('/') {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn sanitize_id(raw: &str) -> String {
     let s: String = raw
         .trim()
         .to_ascii_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let trimmed = s.trim_matches('-');
     if trimmed.is_empty() {
@@ -292,6 +481,116 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     )
 }
 
+pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String {
+    let host_uuid = state.host_uuid.as_deref().unwrap_or("HOST_UUID_HERE");
+    let iso_rel = state.iso_linux_rel_path();
+    let effective = match state.iso_boot_preset {
+        IsoBootPreset::Auto => {
+            if iso.has_loopback_cfg {
+                IsoBootPreset::LoopbackCfg
+            } else if iso.detected_preset != IsoBootPreset::Auto {
+                iso.detected_preset
+            } else {
+                IsoBootPreset::LoopbackCfg
+            }
+        }
+        other => other,
+    };
+
+    let header = format!(
+        "set timeout=5\n\
+         set default=0\n\
+         set iso_path=\"{iso_rel}\"\n\
+         export iso_path\n"
+    );
+
+    match effective {
+        IsoBootPreset::LoopbackCfg | IsoBootPreset::Auto => format!(
+            "{header}\
+             menuentry \"WinLux - {name} (ISO)\" {{\n\
+               search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+               loopback loop ($host)$iso_path\n\
+               set root=(loop)\n\
+               configfile /boot/grub/loopback.cfg\n\
+             }}\n",
+            name = state.distro_name,
+        ),
+        IsoBootPreset::UbuntuCasper => {
+            let kernel = iso.kernel_path.as_deref().unwrap_or("/casper/vmlinuz");
+            let initrd = iso.initrd_path.as_deref().unwrap_or("/casper/initrd");
+            format!(
+                "{header}\
+                 menuentry \"WinLux - {name} (ISO Live)\" {{\n\
+                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                   loopback loop ($host)$iso_path\n\
+                   linux (loop){kernel} boot=casper iso-scan/filename=$iso_path quiet splash ---\n\
+                   initrd (loop){initrd}\n\
+                 }}\n",
+                name = state.distro_name,
+            )
+        }
+        IsoBootPreset::ArchIso => {
+            let kernel = iso
+                .kernel_path
+                .as_deref()
+                .unwrap_or("/arch/boot/x86_64/vmlinuz-linux");
+            let initrd = iso
+                .initrd_path
+                .as_deref()
+                .unwrap_or("/arch/boot/x86_64/initramfs-linux.img");
+            format!(
+                "{header}\
+                 menuentry \"WinLux - {name} (ISO Live)\" {{\n\
+                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                   loopback loop ($host)$iso_path\n\
+                   linux (loop){kernel} img_dev=/dev/disk/by-uuid/{host_uuid} img_loop=$iso_path archisobasedir=arch cow_spacesize=4G quiet\n\
+                   initrd (loop){initrd}\n\
+                 }}\n",
+                name = state.distro_name,
+            )
+        }
+        IsoBootPreset::FedoraDracut => {
+            let kernel = iso
+                .kernel_path
+                .as_deref()
+                .unwrap_or("/images/pxeboot/vmlinuz");
+            let initrd = iso
+                .initrd_path
+                .as_deref()
+                .unwrap_or("/images/pxeboot/initrd.img");
+            let vol_label = if iso.volume_label.trim().is_empty() {
+                "Fedora-WS-Live"
+            } else {
+                iso.volume_label.trim()
+            };
+            format!(
+                "{header}\
+                 menuentry \"WinLux - {name} (ISO Live)\" {{\n\
+                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                   loopback loop ($host)$iso_path\n\
+                   linux (loop){kernel} iso-scan/filename=$iso_path root=live:CDLABEL={vol_label} rd.live.image quiet\n\
+                   initrd (loop){initrd}\n\
+                 }}\n",
+                name = state.distro_name,
+            )
+        }
+        IsoBootPreset::DebianLive => {
+            let kernel = iso.kernel_path.as_deref().unwrap_or("/live/vmlinuz");
+            let initrd = iso.initrd_path.as_deref().unwrap_or("/live/initrd.img");
+            format!(
+                "{header}\
+                 menuentry \"WinLux - {name} (ISO Live)\" {{\n\
+                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                   loopback loop ($host)$iso_path\n\
+                   linux (loop){kernel} boot=live findiso=$iso_path components quiet splash\n\
+                   initrd (loop){initrd}\n\
+                 }}\n",
+                name = state.distro_name,
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,8 +612,29 @@ mod tests {
     }
 
     #[test]
-    fn validate_catches_bad_username_and_small_disk() {
+    fn iso_paths_convert_cleanly() {
+        let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
+        s.install_folder = "D:\\WinLux\\ubuntu".to_string();
+        s.iso_source_path = "C:\\Users\\alice\\Downloads\\ubuntu-24.04.iso".to_string();
+        s.iso_copy_to_install_dir = true;
+        assert_eq!(s.iso_windows_path(), "D:\\WinLux\\ubuntu\\ubuntu.iso");
+        assert_eq!(s.iso_linux_rel_path(), "/WinLux/ubuntu/ubuntu.iso");
+
+        s.iso_copy_to_install_dir = false;
+        assert_eq!(
+            s.iso_windows_path(),
+            "C:\\Users\\alice\\Downloads\\ubuntu-24.04.iso"
+        );
+        assert_eq!(
+            s.iso_linux_rel_path(),
+            "/Users/alice/Downloads/ubuntu-24.04.iso"
+        );
+    }
+
+    #[test]
+    fn validate_catches_bad_username_and_small_disk_for_bundle() {
         let mut s = WinLuxState::for_distro("arch", "Arch Linux", "winlux-arch", 24);
+        s.source_kind = InstallSourceKind::Bundle;
         assert!(s.validate().is_empty());
         s.username = "BadUser".to_string();
         s.size_gib = 4;
@@ -323,8 +643,24 @@ mod tests {
     }
 
     #[test]
+    fn validate_iso_mode_skips_bundle_only_fields() {
+        let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04 LTS", "winlux-ubuntu", 32);
+        s.source_kind = InstallSourceKind::Iso;
+        s.username = "BadUser".to_string();
+        s.size_gib = 2;
+        assert!(!s.validate().is_empty()); // missing iso_source_path
+
+        s.iso_source_path = "C:\\Downloads\\ubuntu.iso".to_string();
+        assert!(s.validate().is_empty());
+
+        s.iso_source_path = "C:\\Downloads\\ubuntu.img.zst".to_string();
+        assert_eq!(s.validate().len(), 1);
+    }
+
+    #[test]
     fn grub_cfg_generates_loop_and_secure_boot_entries() {
         let mut s = WinLuxState::for_distro("cachyos", "CachyOS", "winlux-cachyos", 32);
+        s.source_kind = InstallSourceKind::Bundle;
         s.host_uuid = Some("AABBCCDD11223344".to_string());
         let m = BundleManifest {
             version: 1,
@@ -349,10 +685,80 @@ mod tests {
     }
 
     #[test]
+    fn generate_iso_grub_cfg_presets() {
+        let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
+        s.host_uuid = Some("F0125001124FCAF4".to_string());
+        s.iso_source_path = "C:\\ISOs\\ubuntu.iso".to_string();
+
+        let mut iso = IsoProbeInfo {
+            iso_path: PathBuf::from("C:\\ISOs\\ubuntu.iso"),
+            file_size_bytes: 4_000_000_000,
+            volume_label: "Fedora-WS-Live-41".to_string(),
+            has_loopback_cfg: true,
+            ..Default::default()
+        };
+
+        // Auto with loopback.cfg present
+        let cfg_auto = generate_iso_grub_cfg(&s, &iso);
+        assert!(cfg_auto.contains("set iso_path=\"/WinLux/ubuntu/ubuntu.iso\""));
+        assert!(cfg_auto.contains("configfile /boot/grub/loopback.cfg"));
+        assert!(cfg_auto.contains("F0125001124FCAF4"));
+
+        // UbuntuCasper
+        iso.has_loopback_cfg = false;
+        s.iso_boot_preset = IsoBootPreset::UbuntuCasper;
+        let cfg_ub = generate_iso_grub_cfg(&s, &iso);
+        assert!(cfg_ub.contains("boot=casper iso-scan/filename=$iso_path"));
+        assert!(cfg_ub.contains("/casper/vmlinuz"));
+
+        // ArchIso
+        s.iso_boot_preset = IsoBootPreset::ArchIso;
+        let cfg_arch = generate_iso_grub_cfg(&s, &iso);
+        assert!(cfg_arch.contains("img_dev=/dev/disk/by-uuid/F0125001124FCAF4"));
+        assert!(cfg_arch.contains("img_loop=$iso_path"));
+
+        // FedoraDracut
+        s.iso_boot_preset = IsoBootPreset::FedoraDracut;
+        let cfg_fed = generate_iso_grub_cfg(&s, &iso);
+        assert!(cfg_fed.contains("root=live:CDLABEL=Fedora-WS-Live-41 rd.live.image"));
+
+        // DebianLive
+        s.iso_boot_preset = IsoBootPreset::DebianLive;
+        let cfg_deb = generate_iso_grub_cfg(&s, &iso);
+        assert!(cfg_deb.contains("boot=live findiso=$iso_path"));
+    }
+
+    #[test]
     fn install_config_serializes_clean_json() {
-        let s = WinLuxState::for_distro("fedora", "Fedora Workstation", "winlux-fedora", 32);
+        let mut s = WinLuxState::for_distro("fedora", "Fedora Workstation", "winlux-fedora", 32);
+        s.source_kind = InstallSourceKind::Bundle;
         let json = serde_json::to_string_pretty(&s.to_install_config()).unwrap();
         assert!(json.contains("\"distro_id\": \"fedora\""));
         assert!(json.contains("\"desktop_shortcut\": true"));
+        assert!(json.contains("\"source_kind\": \"bundle\""));
+    }
+
+    #[test]
+    fn legacy_installed_distro_deserializes_with_defaults() {
+        let legacy = r#"{
+            "distro_id": "cachyos",
+            "distro_name": "CachyOS",
+            "mode": "loop-ntfs",
+            "drive_letter": "C",
+            "install_dir": "C:\\WinLux\\cachyos",
+            "loop_image_path": "C:\\WinLux\\cachyos\\cachyos.img",
+            "size_gib": 32,
+            "root_fs": "ext4",
+            "efi_dir": "\\EFI\\WinLux-cachyos",
+            "boot_guid": "{1111-2222}",
+            "icon_path": "C:\\WinLux\\cachyos\\cachyos.ico",
+            "launcher_cmd": "C:\\WinLux\\cachyos\\Launch CachyOS.cmd",
+            "desktop_shortcut": null,
+            "secure_boot": false,
+            "installed_at": "unix:1700000000"
+        }"#;
+        let info: InstalledDistro = serde_json::from_str(legacy).unwrap();
+        assert_eq!(info.source_kind, InstallSourceKind::Bundle);
+        assert_eq!(info.iso_path, None);
     }
 }

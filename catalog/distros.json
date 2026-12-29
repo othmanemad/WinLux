@@ -12,7 +12,7 @@
     "default_hostname": "winlux-cachyos",
     "secure_boot_supported": true,
     "download_url": "https://cachyos.org",
-    "notes": "Ideal for gaming and low-latency desktop workloads. Build a bundle with distro-builder/arch-cachyos/build-distro.sh."
+    "notes": "Ideal for gaming and low-latency desktop workloads. Select an official CachyOS .iso or build a persistent bundle with distro-builder/arch-cachyos/build-distro.sh."
   },
   {
     "id": "ubuntu",
@@ -27,7 +27,7 @@
     "default_hostname": "winlux-ubuntu",
     "secure_boot_supported": true,
     "download_url": "https://ubuntu.com/download",
-    "notes": "Long-term support release with strong software compatibility. Import a WinLux-formatted .img.zst bundle."
+    "notes": "Long-term support release with strong software compatibility. Select an official Ubuntu .iso (Casper / loopback.cfg) or import a WinLux .img.zst bundle."
   },
   {
     "id": "fedora",
@@ -42,7 +42,7 @@
     "default_hostname": "winlux-fedora",
     "secure_boot_supported": true,
     "download_url": "https://fedoraproject.org/workstation/",
-    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Import a WinLux-formatted .img.zst bundle."
+    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Select an official Fedora Live .iso (Dracut) or import a WinLux .img.zst bundle."
   },
   {
     "id": "arch",
@@ -57,7 +57,7 @@
     "default_hostname": "winlux-arch",
     "secure_boot_supported": true,
     "download_url": "https://archlinux.org",
-    "notes": "Smallest footprint for developers and tinkerers. Build a bundle with distro-builder/arch-cachyos/build-distro.sh --distro arch."
+    "notes": "Smallest footprint for developers and tinkerers. Select an Arch Linux .iso (archiso) or build a persistent bundle with distro-builder/arch-cachyos/build-distro.sh --distro arch."
   },
   {
     "id": "debian",
@@ -72,7 +72,7 @@
     "default_hostname": "winlux-debian",
     "secure_boot_supported": true,
     "download_url": "https://www.debian.org",
-    "notes": "Predictable, low-maintenance Linux base. Import a WinLux-formatted .img.zst bundle."
+    "notes": "Predictable, low-maintenance Linux base. Select a Debian Live .iso or import a WinLux .img.zst bundle."
   },
   {
     "id": "mint",
@@ -87,12 +87,12 @@
     "default_hostname": "winlux-mint",
     "secure_boot_supported": true,
     "download_url": "https://linuxmint.com",
-    "notes": "Clean, approachable Cinnamon desktop for everyday use. Import a WinLux-formatted .img.zst bundle."
+    "notes": "Clean, approachable Cinnamon desktop for everyday use. Select a Linux Mint .iso (Casper / loopback.cfg) or import a WinLux .img.zst bundle."
   },
   {
     "id": "custom",
     "name": "Custom Linux Image",
-    "tagline": "Install any WinLux-compatible .img.zst bundle you built",
+    "tagline": "Boot any Linux .iso or WinLux-compatible .img.zst bundle",
     "family": "custom",
     "desktop": "User-Defined",
     "accent_rgb": [139, 92, 246],
@@ -102,6 +102,6 @@
     "default_hostname": "winlux-custom",
     "secure_boot_supported": true,
     "download_url": "",
-    "notes": "Point WinLux at any folder containing rootfs.img.zst, winlux-manifest.json, and winlux-grubx64.efi."
+    "notes": "Select any bootable Linux .iso image (choose a boot preset in Step 2 if auto-detect needs help) or a folder containing rootfs.img.zst, winlux-manifest.json, and winlux-grubx64.efi."
   }
 ]

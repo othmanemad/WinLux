@@ -1,8 +1,8 @@
 # WinLux
 
-**Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI + Secure Boot)**
+**Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI)**
 
-WinLux lets you install full, persistent Linux distributions onto a Windows PC — either inside a resizable **Wubi-style loop image** (`C:\WinLux\<distro>\<distro>.img`, no repartitioning required) or on a **dedicated non-Windows drive** — and automatically adds each distro's **own icon to your Windows Desktop**.
+WinLux lets you boot and install Linux distributions directly from a Windows PC — using either a **standard Linux `.iso` image** (most common) or a persistent **Wubi-style `.img.zst` loop bundle** (`C:\WinLux\<distro>\<distro>.img`, zero repartitioning required) — and automatically adds each distro's **own icon to your Windows Desktop**.
 
 Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly into Linux (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Windows always stays your default OS, so a normal reboot returns straight to Windows.
 
@@ -10,12 +10,13 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ## Features
 
+- **Standard `.iso` Image Support (v0.2.0):** Pick any official Linux `.iso` (Ubuntu, Linux Mint, Fedora, Arch Linux, CachyOS, Debian, or custom). WinLux inspects the ISO on Windows, detects the volume label and boot preset (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live), generates a UUID-anchored GRUB loopback config, and optionally copies the ISO into `C:\WinLux\<id>\` for safekeeping.
+- **Persistent Loop Mode (`.img.zst` Bundles):** Extracts a persistent ext4/btrfs root image inside Windows NTFS (`C:\WinLux\<id>\<id>.img`) with full first-boot user/hostname provisioning.
+- **Modernized Dark Slate GUI (v0.2.0):** Left-to-right 3-step install wizard, family filter pills, disk free-space bars, color-coded toast notifications, pre-flight checklist, inline **Confirm Reboot?** / **Confirm Delete?** protections, and real NTFS volume UUID detection (`fsutil fsinfo ntfsinfo`).
 - **Multi-Distro Desktop Icons:** Every installed distro gets its own `.ico` Windows Desktop shortcut (`Launch CachyOS`, `Launch Ubuntu`, `Launch Fedora`, etc.).
-- **Zero Repartitioning (Loop Mode):** Installs into a sparse-friendly ext4/btrfs loop image inside Windows NTFS (`C:\WinLux\<id>\<id>.img`).
-- **Dedicated Drive Mode:** Optional full-drive install for a second SSD/USB.
-- **Secure Boot Ready:** Supports optional `shimx64.efi` + `mmx64.efi` + MOK-signed GRUB & kernel bundles.
-- **Distro-Agnostic Bundle Format:** Ships a curated catalog (`catalog/distros.json`) plus local `.img.zst` bundle import and open-source builder scripts (`distro-builder/`).
 - **Clean Uninstall:** Removes the distro's BCD entry, `\EFI\WinLux-<id>\` folder, Desktop shortcut, and `C:\WinLux\<id>\` directory cleanly.
+
+> **Note:** Dedicated whole-drive flashing is currently **Dry-Run / Config Export only**; use **Loop Image on Windows Drive** for live installations.
 
 ---
 
@@ -34,11 +35,12 @@ winlux/
 On Windows after installation:
 ```text
 C:\WinLux\<distro-id>\
-├── <distro-id>.img            # Persistent Linux root filesystem
+├── <distro-id>.iso (or .img)  # Bootable ISO image or persistent Linux root filesystem
 ├── <distro-id>.ico            # Distro emblem used by the Desktop shortcut
-├── install.json               # First-boot provisioning config (user, hostname, mounts)
+├── install.json               # Provisioning / ISO config
 ├── winlux-meta.json           # Metadata read by WinLux Dashboard
 ├── boot-guid.txt              # Registered UEFI firmware boot entry GUID
+├── grub.cfg                   # Backup copy of generated GRUB config
 └── Launch <Distro Name>.cmd   # One-shot reboot launcher script
 ```
 
@@ -46,22 +48,22 @@ On the FAT32 EFI System Partition:
 ```text
 \EFI\WinLux-<distro-id>\
 ├── grubx64.efi                # Standalone GRUB UEFI loader
-└── grub.cfg                   # UUID-anchored loop boot configuration
+└── grub.cfg                   # UUID-anchored loop/ISO boot configuration
 ```
 
 ---
 
 ## Supported Distros (Catalog)
 
-| Distro | Family | Default Desktop | Min / Rec Size |
-| :--- | :--- | :--- | :--- |
-| **CachyOS** | Arch | KDE Plasma / Minimal | 16 / 32 GiB |
-| **Ubuntu 24.04 LTS** | Debian | GNOME | 16 / 32 GiB |
-| **Fedora Workstation** | Fedora | GNOME | 16 / 32 GiB |
-| **Arch Linux** | Arch | Minimal / Custom | 12 / 24 GiB |
-| **Debian 12 Bookworm** | Debian | GNOME / Xfce | 12 / 24 GiB |
-| **Linux Mint** | Ubuntu | Cinnamon | 16 / 32 GiB |
-| **Custom Linux Image** | Custom | Any (`.img.zst` + manifest) | 12 / 32 GiB |
+| Distro | Family | Default Desktop | ISO Preset | Min / Rec Size (Loop) |
+| :--- | :--- | :--- | :--- | :--- |
+| **CachyOS** | Arch | KDE Plasma / Minimal | `archiso` / `loopback.cfg` | 16 / 32 GiB |
+| **Ubuntu 24.04 LTS** | Debian | GNOME | Casper / `loopback.cfg` | 16 / 32 GiB |
+| **Fedora Workstation** | Fedora | GNOME | Dracut Live | 16 / 32 GiB |
+| **Arch Linux** | Arch | Minimal / Custom | `archiso` | 12 / 24 GiB |
+| **Debian 12 Bookworm** | Debian | GNOME / Xfce | Debian Live | 12 / 24 GiB |
+| **Linux Mint** | Debian | Cinnamon | Casper / `loopback.cfg` | 16 / 32 GiB |
+| **Custom Linux Image** | Custom | User-Defined | Auto / Any preset | 12 / 32 GiB |
 
 ---
 
@@ -86,16 +88,16 @@ See [distro-builder/README.md](distro-builder/README.md) for the universal bundl
 
 ```bash
 cd distro-builder/arch-cachyos
-./build-distro.sh --distro cachyos --desktop kde --size-gib 12 --dry-run
+./build-distro.sh --distro cachyos --desktop kde --size-gib 14 --dry-run
 ```
 
 ---
 
 ## Safety Notes
 
-- Disable **Windows Fast Startup** (`Control Panel → Power Options`) before mounting NTFS read-write from Linux.
-- Turn **Secure Boot** OFF! (This ensures nothing goes wrong!)
-- Avoid enabling BitLocker on the drive hosting loop images (or disable it first). Make sure the drive is fully decrypted before booting the installed OS! 
+- Disable **Windows Fast Startup** (`Settings & Tools → Disable Fast Startup`, or `powercfg /h off`) before mounting NTFS read-write from Linux.
+- Turn **Secure Boot OFF** in your UEFI/BIOS before booting stock `.iso` images or unsigned GRUB loaders.
+- Avoid enabling BitLocker on the drive hosting loop/ISO images (or disable it first). Ensure the drive is fully decrypted before booting Linux.
 - WinLux never alters your Windows boot manager default — it always appends entries with `/addlast` and uses one-shot `bootsequence` for launches.
 
 ## License

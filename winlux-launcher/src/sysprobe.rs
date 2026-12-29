@@ -1,4 +1,5 @@
-use crate::model::{BundleManifest, InstalledDistro};
+use crate::model::{BundleManifest, InstalledDistro, IsoBootPreset, IsoProbeInfo};
+use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,14 @@ impl VolumeInfo {
             self.letter, lbl, self.fs_type, self.free_gib, self.total_gib
         )
     }
+
+    pub fn used_fraction(&self) -> f32 {
+        if self.total_gib <= 0.0 {
+            0.0
+        } else {
+            ((self.total_gib - self.free_gib) / self.total_gib).clamp(0.0, 1.0) as f32
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +46,11 @@ pub struct PhysicalDiskInfo {
 
 impl PhysicalDiskInfo {
     pub fn display_name(&self) -> String {
-        let tag = if self.is_system { " [WINDOWS - LOCKED]" } else { "" };
+        let tag = if self.is_system {
+            " [WINDOWS - LOCKED]"
+        } else {
+            ""
+        };
         format!(
             "Disk {}: {} — {:.1} GiB ({}){}",
             self.number, self.friendly_name, self.size_gib, self.bus_type, tag
@@ -78,13 +91,193 @@ impl BundleArtifacts {
 #[derive(Debug, Clone)]
 pub struct SystemSnapshot {
     pub is_windows: bool,
-    #[allow(dead_code)]
     pub uefi_mode: bool,
     pub secure_boot_enabled: bool,
     pub fast_startup_enabled: Option<bool>,
     pub volumes: Vec<VolumeInfo>,
     pub disks: Vec<PhysicalDiskInfo>,
     pub installed: Vec<InstalledDistro>,
+}
+
+pub fn find_bundled_grub_efi() -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.to_path_buf());
+            dirs.push(d.join("boot"));
+            dirs.push(d.join("grub"));
+        }
+    }
+    dirs.push(PathBuf::from("."));
+    dirs.push(PathBuf::from("boot"));
+    dirs.push(PathBuf::from("grub"));
+
+    for d in dirs {
+        for name in ["winlux-grubx64.efi", "grubx64.efi"] {
+            let p = d.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn infer_distro_and_preset_from_name(name: &str) -> (Option<String>, IsoBootPreset) {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("cachyos") {
+        (Some("cachyos".to_string()), IsoBootPreset::ArchIso)
+    } else if lower.contains("ubuntu") {
+        (Some("ubuntu".to_string()), IsoBootPreset::UbuntuCasper)
+    } else if lower.contains("mint") || lower.contains("linuxmint") {
+        (Some("mint".to_string()), IsoBootPreset::UbuntuCasper)
+    } else if lower.contains("fedora") {
+        (Some("fedora".to_string()), IsoBootPreset::FedoraDracut)
+    } else if lower.contains("debian") {
+        (Some("debian".to_string()), IsoBootPreset::DebianLive)
+    } else if lower.contains("arch") {
+        (Some("arch".to_string()), IsoBootPreset::ArchIso)
+    } else {
+        (None, IsoBootPreset::Auto)
+    }
+}
+
+pub fn probe_iso_file(path: &Path, custom_grub_efi: Option<&Path>) -> IsoProbeInfo {
+    let mut info = IsoProbeInfo {
+        iso_path: path.to_path_buf(),
+        ..Default::default()
+    };
+
+    if let Some(custom) = custom_grub_efi {
+        if custom.is_file() {
+            info.external_grub_efi = Some(custom.to_path_buf());
+        }
+    }
+    if info.external_grub_efi.is_none() {
+        info.external_grub_efi = find_bundled_grub_efi();
+    }
+
+    if !path.is_file() {
+        return info;
+    }
+
+    if let Ok(meta) = std::fs::metadata(path) {
+        info.file_size_bytes = meta.len();
+    }
+
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let (detected_id, detected_preset) = infer_distro_and_preset_from_name(&file_name);
+    info.detected_distro_id = detected_id;
+    info.detected_preset = detected_preset;
+
+    #[cfg(windows)]
+    {
+        if let Some(inspected) = inspect_iso_windows(path) {
+            if !inspected.volume_label.is_empty() {
+                let (lbl_id, lbl_preset) =
+                    infer_distro_and_preset_from_name(&inspected.volume_label);
+                if info.detected_distro_id.is_none() {
+                    info.detected_distro_id = lbl_id;
+                }
+                if info.detected_preset == IsoBootPreset::Auto && lbl_preset != IsoBootPreset::Auto
+                {
+                    info.detected_preset = lbl_preset;
+                }
+                info.volume_label = inspected.volume_label;
+            }
+            info.has_loopback_cfg = inspected.has_loopback_cfg;
+            if inspected.has_loopback_cfg {
+                info.detected_preset = IsoBootPreset::LoopbackCfg;
+            }
+            if inspected.kernel_path.is_some() {
+                info.kernel_path = inspected.kernel_path;
+            }
+            if inspected.initrd_path.is_some() {
+                info.initrd_path = inspected.initrd_path;
+            }
+            if inspected.efi_loader_in_iso.is_some() {
+                info.efi_loader_in_iso = inspected.efi_loader_in_iso;
+            }
+            if info.detected_preset == IsoBootPreset::Auto {
+                if let Some(k) = &info.kernel_path {
+                    if k.starts_with("/casper/") {
+                        info.detected_preset = IsoBootPreset::UbuntuCasper;
+                    } else if k.starts_with("/arch/") {
+                        info.detected_preset = IsoBootPreset::ArchIso;
+                    } else if k.starts_with("/images/pxeboot/") {
+                        info.detected_preset = IsoBootPreset::FedoraDracut;
+                    } else if k.starts_with("/live/") {
+                        info.detected_preset = IsoBootPreset::DebianLive;
+                    }
+                }
+            }
+        }
+    }
+
+    info
+}
+
+#[cfg(windows)]
+struct IsoWinInspection {
+    volume_label: String,
+    has_loopback_cfg: bool,
+    kernel_path: Option<String>,
+    initrd_path: Option<String>,
+    efi_loader_in_iso: Option<String>,
+}
+
+#[cfg(windows)]
+fn inspect_iso_windows(path: &Path) -> Option<IsoWinInspection> {
+    let escaped = path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         $p = '{escaped}'\n\
+         $img = $null\n\
+         try {{\n\
+           $img = Mount-DiskImage -ImagePath $p -PassThru -StorageType ISO\n\
+           $vol = $img | Get-Volume\n\
+           $drv = $vol.DriveLetter\n\
+           if (-not $drv) {{ return }}\n\
+           $root = \"$drv`:\"\n\
+           $loop = Test-Path \"$root\\boot\\grub\\loopback.cfg\"\n\
+           $kernel = $null; $initrd = $null; $efi = $null\n\
+           foreach ($c in @(\n\
+             @('/casper/vmlinuz','/casper/initrd'),\n\
+             @('/casper/vmlinuz','/casper/initrd.lz'),\n\
+             @('/arch/boot/x86_64/vmlinuz-linux','/arch/boot/x86_64/initramfs-linux.img'),\n\
+             @('/arch/boot/x86_64/vmlinuz-linux-cachyos','/arch/boot/x86_64/initramfs-linux-cachyos.img'),\n\
+             @('/images/pxeboot/vmlinuz','/images/pxeboot/initrd.img'),\n\
+             @('/live/vmlinuz','/live/initrd.img')\n\
+           )) {{\n\
+             $kp = $root + ($c[0] -replace '/','\\')\n\
+             $ip = $root + ($c[1] -replace '/','\\')\n\
+             if ((Test-Path $kp) -and (Test-Path $ip)) {{ $kernel = $c[0]; $initrd = $c[1]; break }}\n\
+           }}\n\
+           if (Test-Path \"$root\\EFI\\BOOT\\grubx64.efi\") {{ $efi = '\\EFI\\BOOT\\grubx64.efi' }}\n\
+           elseif (Test-Path \"$root\\EFI\\BOOT\\BOOTX64.EFI\") {{ $efi = '\\EFI\\BOOT\\BOOTX64.EFI' }}\n\
+           [PSCustomObject]@{{\n\
+             label = [string]$vol.FileSystemLabel\n\
+             loopback = [bool]$loop\n\
+             kernel = $kernel\n\
+             initrd = $initrd\n\
+             efi = $efi\n\
+           }} | ConvertTo-Json -Compress\n\
+         }} finally {{\n\
+           if ($img) {{ Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null }}\n\
+         }}"
+    );
+    let out = run_ps(&script);
+    let val = serde_json::from_str::<serde_json::Value>(&out).ok()?;
+    Some(IsoWinInspection {
+        volume_label: val["label"].as_str().unwrap_or("").trim().to_string(),
+        has_loopback_cfg: val["loopback"].as_bool().unwrap_or(false),
+        kernel_path: val["kernel"].as_str().map(|s| s.to_string()),
+        initrd_path: val["initrd"].as_str().map(|s| s.to_string()),
+        efi_loader_in_iso: val["efi"].as_str().map(|s| s.to_string()),
+    })
 }
 
 pub fn probe_bundle_dir(dir: &Path) -> BundleArtifacts {
@@ -134,7 +327,10 @@ pub fn probe_bundle_dir(dir: &Path) -> BundleArtifacts {
         (&mut a.mm_efi, &["mmx64.efi"][..]),
         (&mut a.mok_cer, &["winlux-mok.cer", "mok.cer"][..]),
         (&mut a.vmlinuz, &["vmlinuz", "winlux-vmlinuz"][..]),
-        (&mut a.initramfs, &["initramfs.img", "winlux-initramfs.img"][..]),
+        (
+            &mut a.initramfs,
+            &["initramfs.img", "winlux-initramfs.img"][..],
+        ),
     ] {
         for name in names {
             let p = dir.join(name);
@@ -170,7 +366,6 @@ pub fn scan_installed_distros(volumes: &[VolumeInfo]) -> Vec<InstalledDistro> {
     #[cfg(not(windows))]
     {
         let _ = volumes;
-        // Also scan WINLUX_PREVIEW_ROOT if set so devs can test dashboard UI on Linux
         if let Ok(root) = std::env::var("WINLUX_PREVIEW_ROOT") {
             let root_p = PathBuf::from(root);
             if let Ok(entries) = std::fs::read_dir(&root_p) {
@@ -189,6 +384,29 @@ pub fn scan_installed_distros(volumes: &[VolumeInfo]) -> Vec<InstalledDistro> {
     }
     found.sort_by(|a, b| a.distro_name.cmp(&b.distro_name));
     found
+}
+
+pub fn disable_fast_startup() -> Result<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("powercfg.exe")
+            .args(["/h", "off"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if !out.status.success() {
+            bail!(
+                "powercfg /h off failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        return Ok("Disabled Windows Fast Startup & hibernation (powercfg /h off).".to_string());
+    }
+    #[cfg(not(windows))]
+    {
+        Ok("Preview mode: on Windows this runs 'powercfg /h off'.".to_string())
+    }
 }
 
 pub fn probe_system() -> SystemSnapshot {
@@ -260,6 +478,48 @@ fn run_ps(script: &str) -> String {
 }
 
 #[cfg(windows)]
+fn query_volume_uuid(letter: &str, fs_type: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if fs_type.eq_ignore_ascii_case("NTFS") {
+        let target = format!("{letter}:");
+        let out = std::process::Command::new("fsutil.exe")
+            .args(["fsinfo", "ntfsinfo", &target])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if line.to_ascii_lowercase().contains("ntfs volume serial number") {
+                    if let Some((_, rhs)) = line.split_once(':') {
+                        let cleaned = rhs
+                            .trim()
+                            .trim_start_matches("0x")
+                            .trim_start_matches("0X")
+                            .to_ascii_uppercase();
+                        if !cleaned.is_empty() && cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+                            return Some(cleaned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let script = format!(
+        "(Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='{letter}:'\").VolumeSerialNumber"
+    );
+    let serial = run_ps(&script).trim().to_ascii_uppercase();
+    if !serial.is_empty() && serial.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(serial)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
 fn probe_windows_system() -> SystemSnapshot {
     let sys_drive = std::env::var("SystemDrive")
         .unwrap_or_else(|_| "C:".to_string())
@@ -281,15 +541,17 @@ fn probe_windows_system() -> SystemSnapshot {
             if letter.is_empty() {
                 continue;
             }
+            let fs_type = item["FileSystem"].as_str().unwrap_or("NTFS").to_string();
             let total = item["Size"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
             let free = item["SizeRemaining"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
+            let uuid = query_volume_uuid(&letter, &fs_type);
             volumes.push(VolumeInfo {
                 is_system: letter == sys_drive,
                 label: item["FileSystemLabel"].as_str().unwrap_or("").to_string(),
-                fs_type: item["FileSystem"].as_str().unwrap_or("NTFS").to_string(),
+                fs_type,
                 total_gib: total,
                 free_gib: free,
-                uuid: None,
+                uuid,
                 letter,
             });
         }
@@ -317,7 +579,18 @@ fn probe_windows_system() -> SystemSnapshot {
         }
     }
 
-    let sb = run_ps("try { if (Confirm-SecureBootUEFI) { '1' } else { '0' } } catch { '0' }") == "1";
+    let sb_out = run_ps(
+        "try { if (Confirm-SecureBootUEFI) { 'ON' } else { 'OFF' } } catch { 'LEGACY' }",
+    );
+    let (uefi_mode, secure_boot_enabled) = match sb_out.as_str() {
+        "ON" => (true, true),
+        "OFF" => (true, false),
+        _ => (
+            run_ps("if (Test-Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State') { '1' } else { '0' }") == "1",
+            false,
+        ),
+    };
+
     let fast = run_ps(
         "try { (Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power' -Name HiberbootEnabled -ErrorAction Stop).HiberbootEnabled } catch { '' }",
     );
@@ -330,8 +603,8 @@ fn probe_windows_system() -> SystemSnapshot {
 
     SystemSnapshot {
         is_windows: true,
-        uefi_mode: true,
-        secure_boot_enabled: sb,
+        uefi_mode,
+        secure_boot_enabled,
         fast_startup_enabled,
         volumes,
         disks,
