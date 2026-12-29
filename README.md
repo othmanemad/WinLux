@@ -8,6 +8,16 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ---
 
+## Screenshots
+
+| Dashboard & Installed Ones | Install Distro Wizard |
+| :---: | :---: |
+| ![WinLux Dashboard and Installed Ones](assets/screenshots/dashboard.png) | ![WinLux Install Distro Wizard](assets/screenshots/install.png) |
+| **Two-Step Confirmed Uninstall** | **Settings & Tools** |
+| ![WinLux Two-Step Confirmed Uninstall](assets/screenshots/uninstall.png) | ![WinLux Settings and Tools](assets/screenshots/settings.png) |
+
+---
+
 ## Features
 
 - **Standard `.iso` Image Support (v0.2.0+):** Pick any official Linux `.iso` (Ubuntu, Linux Mint, Fedora, Arch Linux, CachyOS, Debian, or custom). WinLux inspects the ISO on Windows, detects the volume label and boot preset (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live), generates a UUID-anchored GRUB loopback config, and optionally copies the ISO into `WinLux\<id>\` for safekeeping.
