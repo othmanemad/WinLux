@@ -23,7 +23,7 @@
 | `assets/icons/` | Generated 128×128 RGBA `.png` + multi-size Windows `.ico` icons (8 emblems incl. `winlux`) |
 | `distro-builder/common/` | Generalized `winlux-loop.{install,hook}`, `winlux-firstboot.{py,service}`, `build-efi.sh` |
 | `distro-builder/arch-cachyos/` | Reproducible `build-distro.sh` + `packages-minimal.txt` for Arch & CachyOS |
-| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`, `v0.4.0`) |
+| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`, `v0.5.0`) |
 
 ### `winlux-launcher/src/` Modules
 - **`main.rs`**: Deep Slate UI (`980×660`), sidebar with `v0.2.0` pill + installed count + System Health card, empty-state "How It Works" strip, inline Reboot/Uninstall confirmations, left-to-right 3-step install wizard (`Distro & Source` → `Storage & Options` → `Review & Install`), ISO & Bundle source switcher, family filter pills, free-space bars, color-coded toast banner, pre-flight checklist, dry-run JSON exporter, live progress bar + log console, and one-click Fast Startup toggle.
@@ -57,12 +57,12 @@
 
 ---
 
-## 4. Current Verified State (`v0.4.0`)
-- **Version:** `0.4.0` (`winlux-launcher/Cargo.toml`)
-- **Post-install scripts:** Supports `.sh`, `.bash`, `.py`, `.pl`, `.zsh` with automatic CRLF→LF normalization, `post-install/` staging, `winlux-firstboot.py` runner (user terminal autostart or root `systemd` service + Desktop shortcut), and `README.txt`.
+## 4. Current Verified State (`v0.5.0`)
+- **Version:** `0.5.0` (`winlux-launcher/Cargo.toml`)
+- **UI overhaul:** Pure AMOLED true-black (`#000000`) theme, custom vector-painted dots/connector lines/accent bars (zero missing Unicode glyph boxes), real WinLux titlebar/taskbar icon, responsive `ui.columns(2)` distro grid & full-width segmented source tabs (zero right-edge clipping), fixed top-down System Health sidebar card, and 3-zone wizard layout (fixed header + scrollable body + fixed bottom action bar).
 - **Unit tests:** `cargo test` in `winlux-launcher/` (13 tests).
 - **Windows release build:** Native MSVC build `winlux-launcher/target/release/WinLux.exe` (with embedded `winlux.ico` + `requireAdministrator` manifest).
-- **Release packaging:** `WinLux.exe`, `WinLux-v0.4.0-win64.zip`, `SHA256SUMS.txt`.
+- **Release packaging:** `WinLux.exe`, `WinLux-v0.5.0-win64.zip`, `SHA256SUMS.txt`.
 
 ---
 

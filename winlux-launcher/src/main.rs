@@ -9,7 +9,8 @@ use deploy::{
     DeployEvent,
 };
 use eframe::egui::{
-    self, Color32, ColorImage, CornerRadius, Margin, RichText, Stroke, TextureHandle, Vec2,
+    self, Color32, ColorImage, CornerRadius, IconData, Margin, Pos2, RichText, Stroke,
+    TextureHandle, Vec2,
 };
 use model::{
     detect_script_interpreter, InstallMode, InstallSourceKind, IsoBootPreset, IsoProbeInfo,
@@ -25,22 +26,24 @@ use sysprobe::{
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// Deep Slate Palette
-const COL_SIDEBAR: Color32 = Color32::from_rgb(21, 24, 32); // #151820
-const COL_CANVAS: Color32 = Color32::from_rgb(27, 31, 39); // #1B1F27
-const COL_CARD: Color32 = Color32::from_rgb(35, 41, 52); // #232934
-const COL_ELEVATED: Color32 = Color32::from_rgb(42, 50, 65); // #2A3241
-const COL_BORDER: Color32 = Color32::from_rgb(51, 60, 75); // #333C4B
+// AMOLED True-Black Palette (pure #000000 base for OLED pixel-off contrast)
+const COL_BLACK: Color32 = Color32::from_rgb(0, 0, 0); // #000000
+const COL_SURFACE: Color32 = Color32::from_rgb(10, 12, 16); // #0A0C10
+const COL_ELEVATED: Color32 = Color32::from_rgb(18, 22, 30); // #12161E
+const COL_HOVER: Color32 = Color32::from_rgb(26, 32, 44); // #1A202C
+const COL_BORDER: Color32 = Color32::from_rgb(30, 36, 48); // #1E2430
+const COL_BORDER_STRONG: Color32 = Color32::from_rgb(45, 54, 72); // #2D3648
 const COL_PRIMARY: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
-const COL_PRIMARY_BG: Color32 = Color32::from_rgb(22, 58, 79);
+const COL_PRIMARY_BG: Color32 = Color32::from_rgb(8, 32, 50); // #082032
 const COL_SUCCESS: Color32 = Color32::from_rgb(34, 197, 94); // #22C55E
-const COL_SUCCESS_BG: Color32 = Color32::from_rgb(20, 66, 42);
+const COL_SUCCESS_BG: Color32 = Color32::from_rgb(7, 36, 20); // #072414
 const COL_WARNING: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
-const COL_WARNING_BG: Color32 = Color32::from_rgb(66, 47, 18);
-const COL_DANGER: Color32 = Color32::from_rgb(239, 68, 68); // #EF4444
-const COL_DANGER_BG: Color32 = Color32::from_rgb(72, 26, 30);
-const COL_TEXT: Color32 = Color32::from_rgb(226, 232, 240); // #E2E8F0
-const COL_MUTED: Color32 = Color32::from_rgb(148, 163, 184); // #94A3B8
+const COL_WARNING_BG: Color32 = Color32::from_rgb(41, 26, 5); // #291A05
+const COL_DANGER: Color32 = Color32::from_rgb(244, 63, 94); // #F43F5E
+const COL_DANGER_BG: Color32 = Color32::from_rgb(45, 10, 20); // #2D0A14
+const COL_TEXT: Color32 = Color32::from_rgb(241, 245, 249); // #F1F5F9
+const COL_MUTED: Color32 = Color32::from_rgb(139, 149, 165); // #8B95A5
+const COL_DIM: Color32 = Color32::from_rgb(92, 101, 117); // #5C6575
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
@@ -213,7 +216,10 @@ impl WinLuxApp {
         }
         self.confirm_launch_idx = None;
         self.confirm_uninstall_idx = None;
-        self.set_toast(ToastKind::Info, "System drives, firmware status, and installed distros refreshed.");
+        self.set_toast(
+            ToastKind::Info,
+            "Refreshed drives, firmware status, and installed distros.",
+        );
     }
 
     fn rescan_iso(&mut self) {
@@ -230,7 +236,7 @@ impl WinLuxApp {
                 self.set_toast(
                     ToastKind::Success,
                     format!(
-                        "Detected {} ISO ({:.2} GiB) — preset: {}.",
+                        "Detected {} ISO ({:.2} GiB) - preset: {}.",
                         self.catalog[idx].name,
                         self.iso_info.size_gib(),
                         self.effective_iso_preset().label()
@@ -308,26 +314,59 @@ impl WinLuxApp {
         }
     }
 
+    fn start_install(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.deploy_rx = Some(rx);
+        self.installing = true;
+        self.install_succeeded = false;
+        self.progress = 0.0;
+        self.progress_label = "Starting installation...".to_string();
+        self.logs.clear();
+        let st = self.state.clone();
+        let entry = self.selected_entry().clone();
+        match st.source_kind {
+            InstallSourceKind::Iso => {
+                let info = self.iso_info.clone();
+                std::thread::spawn(move || deploy_iso_distro(st, entry, info, tx));
+            }
+            InstallSourceKind::Bundle => {
+                let arts = self.artifacts.clone();
+                std::thread::spawn(move || deploy_distro(st, entry, arts, tx));
+            }
+        }
+    }
+
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        // Top Brand Block
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo_tex {
-                ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(36.0)));
+                ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(38.0)));
             }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("WinLux").size(19.0).strong().color(Color32::WHITE));
-                    pill_badge(ui, &format!("v{APP_VERSION}"), COL_PRIMARY, COL_PRIMARY_BG);
+                    ui.label(
+                        RichText::new("WinLux")
+                            .size(19.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    pill_badge(ui, &format!("v{APP_VERSION}"), COL_PRIMARY, COL_PRIMARY_BG, false);
                 });
-                ui.label(RichText::new("Linux on Windows").size(11.0).color(COL_MUTED));
+                ui.label(
+                    RichText::new("Linux on Windows")
+                        .size(11.0)
+                        .color(COL_MUTED),
+                );
             });
         });
 
         ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(10.0);
+        paint_hairline(ui);
+        ui.add_space(12.0);
 
+        // Navigation Items
         let installed_count = self.snapshot.installed.len();
         let nav_items = [
             (NavTab::Dashboard, "Installed Distros", Some(installed_count)),
@@ -337,9 +376,13 @@ impl WinLuxApp {
 
         for (tab, label, count) in nav_items {
             let active = self.tab == tab;
-            let fill = if active { COL_PRIMARY_BG } else { Color32::TRANSPARENT };
+            let fill = if active {
+                COL_ELEVATED
+            } else {
+                Color32::TRANSPARENT
+            };
             let stroke = if active {
-                Stroke::new(1.0_f32, COL_PRIMARY)
+                Stroke::new(1.0_f32, COL_BORDER_STRONG)
             } else {
                 Stroke::NONE
             };
@@ -347,27 +390,28 @@ impl WinLuxApp {
                 .fill(fill)
                 .stroke(stroke)
                 .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 9))
+                .inner_margin(Margin::symmetric(10, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let dot_col = if active { COL_PRIMARY } else { COL_BORDER };
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 16.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, dot_col);
+                        let bar_col = if active { COL_PRIMARY } else { Color32::TRANSPARENT };
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(3.0, 18.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 1.5, bar_col);
+                        ui.add_space(2.0);
                         ui.label(
                             RichText::new(label)
-                                .size(13.5)
+                                .size(13.0)
                                 .strong()
-                                .color(if active { Color32::WHITE } else { COL_TEXT }),
+                                .color(if active { Color32::WHITE } else { COL_MUTED }),
                         );
                         if let Some(n) = count {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let (fg, bg) = if n > 0 {
-                                    (COL_PRIMARY, Color32::from_rgb(20, 44, 60))
+                                    (COL_PRIMARY, COL_PRIMARY_BG)
                                 } else {
-                                    (COL_MUTED, COL_ELEVATED)
+                                    (COL_MUTED, COL_SURFACE)
                                 };
-                                pill_badge(ui, &n.to_string(), fg, bg);
+                                pill_badge(ui, &n.to_string(), fg, bg, false);
                             });
                         }
                     });
@@ -381,43 +425,71 @@ impl WinLuxApp {
             ui.add_space(4.0);
         }
 
+        // Bottom System Health Card — anchored at bottom, strictly TOP-DOWN inside!
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(4.0);
             egui::Frame::new()
-                .fill(COL_CARD)
+                .fill(COL_SURFACE)
                 .stroke(Stroke::new(1.0_f32, COL_BORDER))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("SYSTEM HEALTH").size(10.0).strong().color(COL_MUTED));
-                    ui.add_space(4.0);
-                    let mode_str = if self.snapshot.is_windows { "Windows Live" } else { "Linux Preview" };
-                    health_row(ui, "Mode", mode_str, if self.snapshot.is_windows { COL_PRIMARY } else { COL_MUTED });
-                    let (sb_txt, sb_col) = if self.snapshot.secure_boot_enabled {
-                        ("ON (Check)", COL_WARNING)
-                    } else {
-                        ("OFF", COL_SUCCESS)
-                    };
-                    health_row(ui, "Secure Boot", sb_txt, sb_col);
-                    let (fs_txt, fs_col) = match self.snapshot.fast_startup_enabled {
-                        Some(true) => ("ON (Warn)", COL_WARNING),
-                        Some(false) => ("OFF", COL_SUCCESS),
-                        None => ("Unknown", COL_MUTED),
-                    };
-                    health_row(ui, "Fast Startup", fs_txt, fs_col);
-                    ui.add_space(6.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Re-scan System").size(11.5))
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("SYSTEM HEALTH")
+                                .size(10.0)
+                                .strong()
+                                .color(COL_DIM),
+                        );
+                        ui.add_space(6.0);
+
+                        let mode_str = if self.snapshot.is_windows {
+                            "Windows Live"
+                        } else {
+                            "Linux Preview"
+                        };
+                        health_row(
+                            ui,
+                            "Mode",
+                            mode_str,
+                            if self.snapshot.is_windows {
+                                COL_PRIMARY
+                            } else {
+                                COL_MUTED
+                            },
+                        );
+                        let (sb_txt, sb_col) = if self.snapshot.secure_boot_enabled {
+                            ("ON", COL_WARNING)
+                        } else {
+                            ("OFF", COL_SUCCESS)
+                        };
+                        health_row(ui, "Secure Boot", sb_txt, sb_col);
+                        let (fs_txt, fs_col) = match self.snapshot.fast_startup_enabled {
+                            Some(true) => ("ON (Warn)", COL_WARNING),
+                            Some(false) => ("OFF", COL_SUCCESS),
+                            None => ("Unknown", COL_MUTED),
+                        };
+                        health_row(ui, "Fast Startup", fs_txt, fs_col);
+
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Re-scan System")
+                                        .size(11.5)
+                                        .color(COL_TEXT),
+                                )
                                 .fill(COL_ELEVATED)
+                                .stroke(Stroke::new(1.0_f32, COL_BORDER_STRONG))
                                 .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(ui.available_width(), 26.0)),
-                        )
-                        .clicked()
-                    {
-                        self.refresh_system();
-                    }
+                                .min_size(Vec2::new(ui.available_width(), 28.0)),
+                            )
+                            .clicked()
+                        {
+                            self.refresh_system();
+                        }
+                    });
                 });
         });
     }
@@ -425,20 +497,25 @@ impl WinLuxApp {
     fn render_dashboard(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.heading(RichText::new("Installed Linux Distros").size(23.0).strong().color(Color32::WHITE));
                 ui.label(
-                    RichText::new("Launch any distro with a one-shot UEFI reboot — Windows always stays your default OS.")
-                        .size(12.5)
-                        .color(COL_MUTED),
+                    RichText::new("Installed Distros")
+                        .size(24.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.label(
+                    RichText::new(
+                        "One-shot UEFI reboot into Linux. Windows always stays your default OS.",
+                    )
+                    .size(12.5)
+                    .color(COL_MUTED),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let cta = egui::Button::new(RichText::new("+ Install Distro").strong().color(Color32::WHITE))
-                    .fill(COL_PRIMARY_BG)
-                    .stroke(Stroke::new(1.0_f32, COL_PRIMARY))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(Vec2::new(138.0, 36.0));
-                if ui.add(cta).clicked() {
+                if ui
+                    .add(primary_button("+ Install Distro", Vec2::new(144.0, 36.0)))
+                    .clicked()
+                {
                     self.tab = NavTab::Install;
                     self.step = WizardStep::SelectDistro;
                     self.install_succeeded = false;
@@ -448,68 +525,63 @@ impl WinLuxApp {
         ui.add_space(16.0);
 
         if self.snapshot.installed.is_empty() {
-            card_frame().show(ui, |ui| {
+            surface_card().inner_margin(Margin::same(22)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.add_space(22.0);
+                    ui.add_space(10.0);
                     if let Some(logo) = &self.logo_tex {
-                        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(52.0)));
+                        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(56.0)));
                         ui.add_space(10.0);
                     }
-                    ui.label(RichText::new("No Linux distros installed yet").size(19.0).strong().color(Color32::WHITE));
+                    ui.label(
+                        RichText::new("Ready for your first Linux distro")
+                            .size(20.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Boot a standard Linux .iso image or import a persistent WinLux .img.zst bundle — without repartitioning.")
-                            .size(13.0)
-                            .color(COL_MUTED),
+                        RichText::new(
+                            "Boot a standard Linux .iso, deploy a persistent .img.zst bundle, or install onto a spare SSD/USB.",
+                        )
+                        .size(12.5)
+                        .color(COL_MUTED),
                     );
-                    ui.add_space(22.0);
+                    ui.add_space(20.0);
                 });
 
-                // 3-step How It Works strip
                 ui.columns(3, |cols| {
                     how_it_works_step(
                         &mut cols[0],
-                        "1",
-                        "Pick a Linux Image",
-                        "Select any distro .iso file (most common) or a WinLux .img.zst bundle.",
+                        "01",
+                        "Choose Image",
+                        "Select any official .iso file (most common) or a WinLux .img.zst bundle.",
                     );
                     how_it_works_step(
                         &mut cols[1],
-                        "2",
-                        "Zero-Touch UEFI Setup",
-                        "WinLux writes an isolated boot entry and adds itself last — Windows stays default.",
+                        "02",
+                        "Safe UEFI Setup",
+                        "Installs to a loop file or spare non-Windows disk. Windows stays default.",
                     );
                     how_it_works_step(
                         &mut cols[2],
-                        "3",
-                        "Launch from Desktop",
-                        "Double-click the distro's Desktop icon for a one-shot reboot into Linux.",
+                        "03",
+                        "Desktop Launch",
+                        "Double-click the distro icon on your Desktop to reboot straight into Linux.",
                     );
                 });
 
                 ui.vertical_centered(|ui| {
                     ui.add_space(22.0);
                     if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Install a Linux Distro →")
-                                    .size(14.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(COL_PRIMARY_BG)
-                            .stroke(Stroke::new(1.2_f32, COL_PRIMARY))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(Vec2::new(220.0, 42.0)),
-                        )
+                        .add(primary_button("Install a Linux Distro  >", Vec2::new(220.0, 40.0)))
                         .clicked()
                     {
                         self.tab = NavTab::Install;
                         self.step = WizardStep::SelectDistro;
                         self.install_succeeded = false;
                     }
-                    ui.add_space(18.0);
+                    ui.add_space(8.0);
                 });
             });
             return;
@@ -518,67 +590,85 @@ impl WinLuxApp {
         let installed = self.snapshot.installed.clone();
         let mut to_remove: Option<usize> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, info) in installed.iter().enumerate() {
-                card_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(tex) = self
-                            .icons
-                            .get(&info.distro_id)
-                            .or_else(|| self.icons.get("custom"))
-                        {
-                            ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(48.0)));
-                        }
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&info.distro_name).size(16.5).strong().color(Color32::WHITE));
-                                let (fg, bg) = match info.source_kind {
-                                    InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
-                                    InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
-                                };
-                                pill_badge(ui, info.source_kind.short_badge(), fg, bg);
-                                if info.mode == InstallMode::DedicatedDrive {
-                                    let lbl = match info.dedicated_disk_number {
-                                        Some(n) => format!("Dedicated Disk {n}"),
-                                        None => "Dedicated Disk".to_string(),
+        egui::ScrollArea::vertical()
+            .id_salt("dashboard_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (i, info) in installed.iter().enumerate() {
+                    surface_card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if let Some(tex) = self
+                                .icons
+                                .get(&info.distro_id)
+                                .or_else(|| self.icons.get("custom"))
+                            {
+                                ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(46.0)));
+                            }
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&info.distro_name)
+                                            .size(16.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    );
+                                    let (fg, bg) = match info.source_kind {
+                                        InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
+                                        InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                     };
-                                    pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG);
-                                }
-                                if let Some(script_name) = &info.post_install_script {
-                                    pill_badge(
-                                        ui,
-                                        &format!("Script: {script_name}"),
-                                        COL_MUTED,
-                                        COL_ELEVATED,
+                                    pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
+                                    if info.mode == InstallMode::DedicatedDrive {
+                                        let lbl = match info.dedicated_disk_number {
+                                            Some(n) => format!("Disk {n}"),
+                                            None => "Dedicated".to_string(),
+                                        };
+                                        pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG, false);
+                                    }
+                                    if let Some(script_name) = &info.post_install_script {
+                                        pill_badge(
+                                            ui,
+                                            &format!("Script: {script_name}"),
+                                            COL_MUTED,
+                                            COL_ELEVATED,
+                                            false,
+                                        );
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  |  {} GiB ({})  |  {}",
+                                        info.install_dir, info.size_gib, info.root_fs, info.efi_dir
+                                    ))
+                                    .size(11.5)
+                                    .color(COL_MUTED),
+                                );
+                                if let Some(iso_p) = &info.iso_path {
+                                    ui.label(
+                                        RichText::new(format!("ISO: {iso_p}"))
+                                            .size(11.0)
+                                            .color(COL_DIM),
                                     );
                                 }
                             });
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}  •  {} GiB ({})  •  {}",
-                                    info.install_dir, info.size_gib, info.root_fs, info.efi_dir
-                                ))
-                                .size(11.5)
-                                .color(COL_MUTED),
-                            );
-                            if let Some(iso_p) = &info.iso_path {
-                                ui.label(RichText::new(format!("ISO: {iso_p}")).size(11.0).color(COL_MUTED));
-                            }
                         });
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // Uninstall with inline confirm
-                            if self.confirm_uninstall_idx == Some(i) {
-                                if ui.button("Cancel").clicked() {
-                                    self.confirm_uninstall_idx = None;
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if self.confirm_launch_idx == Some(i) {
+                                if ui.add(success_button("Confirm Reboot?")).clicked() {
+                                    self.confirm_launch_idx = None;
+                                    match launch_distro(info) {
+                                        Ok(msg) => self.set_toast(ToastKind::Info, msg),
+                                        Err(e) => self
+                                            .set_toast(ToastKind::Error, format!("Launch error: {e:#}")),
+                                    }
                                 }
-                                let confirm_del = egui::Button::new(
-                                    RichText::new("Confirm Delete?").strong().color(Color32::WHITE),
-                                )
-                                .fill(COL_DANGER_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_DANGER));
-                                if ui.add(confirm_del).clicked() {
+                                if ui.add(ghost_button("Cancel")).clicked() {
+                                    self.confirm_launch_idx = None;
+                                }
+                            } else if self.confirm_uninstall_idx == Some(i) {
+                                if ui.add(danger_button("Confirm Delete?")).clicked() {
                                     self.confirm_uninstall_idx = None;
                                     match uninstall_distro(info) {
                                         Ok(msg) => {
@@ -587,147 +677,203 @@ impl WinLuxApp {
                                                 to_remove = Some(i);
                                             }
                                         }
-                                        Err(e) => {
-                                            self.set_toast(ToastKind::Error, format!("Uninstall error: {e:#}"));
-                                        }
+                                        Err(e) => self.set_toast(
+                                            ToastKind::Error,
+                                            format!("Uninstall error: {e:#}"),
+                                        ),
                                     }
+                                }
+                                if ui.add(ghost_button("Cancel")).clicked() {
+                                    self.confirm_uninstall_idx = None;
                                 }
                             } else {
-                                if ui.button("Uninstall").clicked() {
-                                    self.confirm_uninstall_idx = Some(i);
-                                    self.confirm_launch_idx = None;
-                                }
-                                if ui.button("Desktop Icon").clicked() {
-                                    match repair_desktop_shortcut(info) {
-                                        Ok(msg) => self.set_toast(ToastKind::Success, msg),
-                                        Err(e) => {
-                                            self.set_toast(ToastKind::Error, format!("Shortcut error: {e:#}"));
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Launch with inline confirm
-                            if self.confirm_launch_idx == Some(i) {
-                                if ui.button("Cancel").clicked() {
-                                    self.confirm_launch_idx = None;
-                                }
-                                let confirm_rb = egui::Button::new(
-                                    RichText::new("Confirm Reboot?").strong().color(Color32::WHITE),
-                                )
-                                .fill(COL_SUCCESS_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_SUCCESS));
-                                if ui.add(confirm_rb).clicked() {
-                                    self.confirm_launch_idx = None;
-                                    match launch_distro(info) {
-                                        Ok(msg) => self.set_toast(ToastKind::Info, msg),
-                                        Err(e) => {
-                                            self.set_toast(ToastKind::Error, format!("Launch error: {e:#}"));
-                                        }
-                                    }
-                                }
-                            } else if self.confirm_uninstall_idx != Some(i) {
-                                let launch_btn = egui::Button::new(
-                                    RichText::new("Launch").strong().color(Color32::WHITE),
-                                )
-                                .fill(COL_SUCCESS_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_SUCCESS));
-                                if ui.add(launch_btn).clicked() {
+                                if ui.add(success_button("Launch")).clicked() {
                                     self.confirm_launch_idx = Some(i);
                                     self.confirm_uninstall_idx = None;
+                                }
+                                if ui.add(ghost_button("Repair Desktop Icon")).clicked() {
+                                    match repair_desktop_shortcut(info) {
+                                        Ok(msg) => self.set_toast(ToastKind::Success, msg),
+                                        Err(e) => self.set_toast(
+                                            ToastKind::Error,
+                                            format!("Shortcut error: {e:#}"),
+                                        ),
+                                    }
+                                }
+                                if ui.add(ghost_button("Uninstall")).clicked() {
+                                    self.confirm_uninstall_idx = Some(i);
+                                    self.confirm_launch_idx = None;
                                 }
                             }
                         });
                     });
-                });
-                ui.add_space(8.0);
-            }
-        });
+                    ui.add_space(10.0);
+                }
+            });
 
         if let Some(idx) = to_remove {
             self.snapshot.installed.remove(idx);
         }
     }
 
-    fn render_install_wizard(&mut self, ui: &mut egui::Ui) {
-        ui.heading(RichText::new("Install a Linux Distro").size(22.0).strong().color(Color32::WHITE));
-        ui.add_space(6.0);
-
-        // Left-to-right visual stepper
-        card_frame().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let steps = [
-                    (WizardStep::SelectDistro, "1", "Distro & Source"),
-                    (WizardStep::Configure, "2", "Storage & Options"),
-                    (WizardStep::ReviewAndInstall, "3", "Review & Install"),
-                ];
-                let current_idx = match self.step {
-                    WizardStep::SelectDistro => 0,
-                    WizardStep::Configure => 1,
-                    WizardStep::ReviewAndInstall => 2,
-                };
-                for (idx, (st, num, title)) in steps.iter().enumerate() {
-                    let active = idx == current_idx;
-                    let done = idx < current_idx;
-                    let (fg, bg) = if active {
-                        (Color32::WHITE, COL_PRIMARY_BG)
-                    } else if done {
-                        (COL_SUCCESS, COL_SUCCESS_BG)
-                    } else {
-                        (COL_MUTED, COL_ELEVATED)
-                    };
-                    let badge_txt = if done { "✓" } else { num };
-                    let clicked = ui
-                        .horizontal(|ui| {
-                            let b = egui::Button::new(RichText::new(badge_txt).size(11.5).strong().color(fg))
-                                .fill(bg)
-                                .stroke(Stroke::new(1.0_f32, if active { COL_PRIMARY } else if done { COL_SUCCESS } else { COL_BORDER }))
-                                .corner_radius(CornerRadius::same(12))
-                                .min_size(Vec2::splat(24.0));
-                            let r1 = ui.add(b);
-                            let r2 = ui.add(
-                                egui::Label::new(
-                                    RichText::new(*title)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(if active { Color32::WHITE } else if done { COL_TEXT } else { COL_MUTED }),
-                                )
-                                .sense(egui::Sense::click()),
-                            );
-                            r1.clicked() || r2.clicked()
-                        })
-                        .inner;
-                    if clicked && !self.installing {
-                        self.step = *st;
-                    }
-                    if idx < 2 {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("→").color(COL_BORDER).size(14.0));
-                        ui.add_space(6.0);
-                    }
-                }
-            });
+    fn render_wizard_header(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Install a Linux Distro")
+                .size(23.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(8.0);
+        render_stepper(ui, self.step, self.installing, |target| {
+            self.step = target;
         });
         ui.add_space(10.0);
+    }
 
-        match self.step {
-            WizardStep::SelectDistro => self.render_step_select(ui),
-            WizardStep::Configure => self.render_step_configure(ui),
-            WizardStep::ReviewAndInstall => self.render_step_review(ui),
-        }
+    fn render_wizard_footer(&mut self, ui: &mut egui::Ui) {
+        let errs = self.state.validate();
+        let source_ok = self.source_is_ready();
+        let confirm_ok = self.state.dedicated_confirmation_ok();
+        let script_trimmed = self.state.post_install_script_path.trim().to_string();
+        let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
+
+        egui::Frame::new()
+            .fill(COL_BLACK)
+            .stroke(Stroke::new(1.0_f32, COL_BORDER))
+            .inner_margin(Margin::symmetric(20, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    // Left: Back button (when past step 1)
+                    match self.step {
+                        WizardStep::SelectDistro => {
+                            let dot_col = if source_ok { COL_SUCCESS } else { COL_DIM };
+                            paint_dot(ui, dot_col, 4.0);
+                            let hint = if source_ok {
+                                "Source ready to configure"
+                            } else {
+                                match self.state.source_kind {
+                                    InstallSourceKind::Iso => "Select a .iso image (or preview Step 2)",
+                                    InstallSourceKind::Bundle => "Select a complete bundle folder",
+                                }
+                            };
+                            ui.label(
+                                RichText::new(hint)
+                                    .size(12.0)
+                                    .color(if source_ok { COL_SUCCESS } else { COL_MUTED }),
+                            );
+                        }
+                        WizardStep::Configure => {
+                            if ui.add(ghost_button("<  Back")).clicked() {
+                                self.step = WizardStep::SelectDistro;
+                            }
+                        }
+                        WizardStep::ReviewAndInstall => {
+                            if ui
+                                .add_enabled(!self.installing, ghost_button("<  Back"))
+                                .clicked()
+                            {
+                                self.step = WizardStep::Configure;
+                            }
+                            if ui.add(ghost_button("Export Dry-Run JSON")).clicked() {
+                                match serde_json::to_string_pretty(&self.state.to_install_config()) {
+                                    Ok(json) => {
+                                        let out = PathBuf::from(format!(
+                                            "winlux-{}-dryrun.json",
+                                            self.state.distro_id
+                                        ));
+                                        match std::fs::write(&out, json) {
+                                            Ok(()) => self.set_toast(
+                                                ToastKind::Success,
+                                                format!("Exported {}", out.display()),
+                                            ),
+                                            Err(e) => self.set_toast(
+                                                ToastKind::Error,
+                                                format!("Export failed: {e}"),
+                                            ),
+                                        }
+                                    }
+                                    Err(e) => self.set_toast(
+                                        ToastKind::Error,
+                                        format!("Serialize failed: {e}"),
+                                    ),
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: Next / Install action
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        match self.step {
+                            WizardStep::SelectDistro => {
+                                if ui
+                                    .add(primary_button("Next: Storage & Options  >", Vec2::new(205.0, 36.0)))
+                                    .clicked()
+                                {
+                                    self.step = WizardStep::Configure;
+                                }
+                            }
+                            WizardStep::Configure => {
+                                if ui
+                                    .add(primary_button("Next: Review & Install  >", Vec2::new(200.0, 36.0)))
+                                    .clicked()
+                                {
+                                    self.step = WizardStep::ReviewAndInstall;
+                                }
+                            }
+                            WizardStep::ReviewAndInstall => {
+                                if self.install_succeeded && !self.installing {
+                                    if ui
+                                        .add(primary_button("Go to Installed Distros  >", Vec2::new(200.0, 36.0)))
+                                        .clicked()
+                                    {
+                                        self.tab = NavTab::Dashboard;
+                                    }
+                                } else {
+                                    let can_install = !self.installing
+                                        && errs.is_empty()
+                                        && source_ok
+                                        && confirm_ok
+                                        && script_exists;
+                                    let lbl = format!("Install {}", self.state.distro_name);
+                                    let btn = egui::Button::new(
+                                        RichText::new(lbl).strong().color(if can_install {
+                                            Color32::WHITE
+                                        } else {
+                                            COL_DIM
+                                        }),
+                                    )
+                                    .fill(if can_install {
+                                        COL_SUCCESS_BG
+                                    } else {
+                                        COL_ELEVATED
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if can_install { COL_SUCCESS } else { COL_BORDER },
+                                    ))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .min_size(Vec2::new(190.0, 36.0));
+                                    if ui.add_enabled(can_install, btn).clicked() {
+                                        self.start_install();
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            });
     }
 
     fn render_step_select(&mut self, ui: &mut egui::Ui) {
-        // Search + family filter pills
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Search:").color(COL_MUTED));
+        // Search + family filter row (wrapped safely)
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .desired_width(210.0)
-                    .hint_text("Ubuntu, Arch, CachyOS..."),
+                    .desired_width(220.0)
+                    .hint_text("Search distros..."),
             );
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             for (fam, lbl) in [
                 ("all", "All"),
                 ("arch", "Arch"),
@@ -738,19 +884,24 @@ impl WinLuxApp {
                 let active = self.family_filter == fam;
                 let btn = egui::Button::new(
                     RichText::new(lbl)
-                        .size(12.0)
+                        .size(11.5)
+                        .strong()
                         .color(if active { Color32::WHITE } else { COL_MUTED }),
                 )
-                .fill(if active { COL_PRIMARY_BG } else { COL_CARD })
-                .stroke(Stroke::new(1.0_f32, if active { COL_PRIMARY } else { COL_BORDER }))
+                .fill(if active { COL_PRIMARY_BG } else { COL_SURFACE })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if active { COL_PRIMARY } else { COL_BORDER },
+                ))
                 .corner_radius(CornerRadius::same(12));
                 if ui.add(btn).clicked() {
                     self.family_filter = fam.to_string();
                 }
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
 
+        // Responsive 2-column distro cards using ui.columns (zero clipping!)
         let q = self.search.to_ascii_lowercase();
         let fam = self.family_filter.clone();
         let matches: Vec<usize> = self
@@ -769,141 +920,179 @@ impl WinLuxApp {
             .collect();
 
         let mut pick: Option<usize> = None;
-        egui::ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
-            let card_w = ((ui.available_width() - 14.0) / 2.0).max(260.0);
-            egui::Grid::new("distro_grid")
-                .num_columns(2)
-                .spacing([10.0, 10.0])
-                .show(ui, |ui| {
-                    for (pos, &idx) in matches.iter().enumerate() {
-                        let e = &self.catalog[idx];
-                        let selected = idx == self.selected_idx;
-                        let accent = Color32::from_rgb(e.accent_rgb[0], e.accent_rgb[1], e.accent_rgb[2]);
-                        let bg = if selected {
-                            Color32::from_rgb(
-                                (accent.r() as u16 / 7 + 30) as u8,
-                                (accent.g() as u16 / 7 + 35) as u8,
-                                (accent.b() as u16 / 7 + 44) as u8,
-                            )
-                        } else {
-                            COL_CARD
-                        };
-                        let frame = egui::Frame::new()
-                            .fill(bg)
-                            .stroke(Stroke::new(
-                                if selected { 1.8_f32 } else { 1.0_f32 },
-                                if selected { accent } else { COL_BORDER },
-                            ))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(11));
-                        let resp = frame
-                            .show(ui, |ui| {
-                                ui.set_min_size(Vec2::new(card_w, 72.0));
-                                ui.set_max_width(card_w);
-                                ui.horizontal(|ui| {
-                                    if let Some(tex) = self.icons.get(&e.id) {
-                                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(44.0)));
-                                    }
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(&e.name).size(14.5).strong().color(Color32::WHITE));
-                                            let pill_bg = Color32::from_rgb(
-                                                (accent.r() as u16 / 5 + 24) as u8,
-                                                (accent.g() as u16 / 5 + 26) as u8,
-                                                (accent.b() as u16 / 5 + 32) as u8,
-                                            );
-                                            pill_badge(ui, &e.desktop, accent, pill_bg);
-                                        });
-                                        ui.label(RichText::new(&e.tagline).size(11.5).color(COL_TEXT));
+        for pair in matches.chunks(2) {
+            ui.columns(2, |cols| {
+                for (col_i, &idx) in pair.iter().enumerate() {
+                    let e = &self.catalog[idx];
+                    let selected = idx == self.selected_idx;
+                    let accent = Color32::from_rgb(e.accent_rgb[0], e.accent_rgb[1], e.accent_rgb[2]);
+                    let fill = if selected {
+                        Color32::from_rgb(
+                            (accent.r() as u16 / 10 + 10) as u8,
+                            (accent.g() as u16 / 10 + 12) as u8,
+                            (accent.b() as u16 / 10 + 16) as u8,
+                        )
+                    } else {
+                        COL_SURFACE
+                    };
+                    let resp = egui::Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(
+                            if selected { 1.4_f32 } else { 1.0_f32 },
+                            if selected { accent } else { COL_BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(12))
+                        .show(&mut cols[col_i], |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(78.0);
+                            ui.horizontal(|ui| {
+                                // Left neon accent strip when selected
+                                let (bar_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(3.0, 56.0), egui::Sense::hover());
+                                ui.painter().rect_filled(
+                                    bar_r,
+                                    1.5,
+                                    if selected { accent } else { Color32::TRANSPARENT },
+                                );
+                                if let Some(tex) = self.icons.get(&e.id) {
+                                    ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(42.0)));
+                                }
+                                ui.vertical(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.label(
-                                            RichText::new(format!("Rec: {} GiB  •  Family: {}", e.recommended_gib, e.family))
-                                                .size(10.5)
-                                                .color(COL_MUTED),
+                                            RichText::new(&e.name)
+                                                .size(14.5)
+                                                .strong()
+                                                .color(Color32::WHITE),
                                         );
+                                        let pill_bg = Color32::from_rgb(
+                                            (accent.r() as u16 / 7 + 10) as u8,
+                                            (accent.g() as u16 / 7 + 12) as u8,
+                                            (accent.b() as u16 / 7 + 16) as u8,
+                                        );
+                                        pill_badge(ui, &e.desktop, accent, pill_bg, false);
                                     });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&e.tagline)
+                                                .size(11.5)
+                                                .color(COL_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Rec: {} GiB  |  Family: {}",
+                                            e.recommended_gib, e.family
+                                        ))
+                                        .size(10.5)
+                                        .color(COL_DIM),
+                                    );
                                 });
-                            })
-                            .response;
-                        if resp.interact(egui::Sense::click()).clicked() {
-                            pick = Some(idx);
-                        }
-                        if pos % 2 == 1 {
-                            ui.end_row();
-                        }
+                            });
+                        })
+                        .response;
+                    if resp.interact(egui::Sense::click()).clicked() {
+                        pick = Some(idx);
                     }
-                });
-        });
+                }
+            });
+            ui.add_space(8.0);
+        }
         if let Some(idx) = pick {
             self.select_distro(idx);
         }
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        // Installation Source Card
-        card_frame().show(ui, |ui| {
+        // Installation Source Card — segmented tabs on their own full-width row (never clips!)
+        surface_card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Installation Source").size(14.5).strong().color(Color32::WHITE));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let bundle_active = self.state.source_kind == InstallSourceKind::Bundle;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("WinLux Bundle (.img.zst)")
-                                    .size(12.0)
-                                    .color(if bundle_active { Color32::WHITE } else { COL_MUTED }),
-                            )
-                            .fill(if bundle_active { COL_PRIMARY_BG } else { COL_ELEVATED })
-                            .stroke(Stroke::new(1.0_f32, if bundle_active { COL_PRIMARY } else { COL_BORDER }))
-                            .corner_radius(CornerRadius::same(6)),
-                        )
-                        .clicked()
-                    {
-                        self.state.source_kind = InstallSourceKind::Bundle;
-                    }
-                    let iso_active = self.state.source_kind == InstallSourceKind::Iso;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("ISO Image (.iso) — Most Common")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(if iso_active { Color32::WHITE } else { COL_MUTED }),
-                            )
-                            .fill(if iso_active { COL_PRIMARY_BG } else { COL_ELEVATED })
-                            .stroke(Stroke::new(1.0_f32, if iso_active { COL_PRIMARY } else { COL_BORDER }))
-                            .corner_radius(CornerRadius::same(6)),
-                        )
-                        .clicked()
-                    {
-                        self.state.source_kind = InstallSourceKind::Iso;
-                    }
-                });
-            });
+            ui.label(
+                RichText::new("Installation Source")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
             ui.add_space(6.0);
+
+            ui.columns(2, |cols| {
+                let iso_active = self.state.source_kind == InstallSourceKind::Iso;
+                if cols[0]
+                    .add(
+                        egui::Button::new(
+                            RichText::new("ISO Image (.iso)  -  Recommended")
+                                .size(12.5)
+                                .strong()
+                                .color(if iso_active { Color32::WHITE } else { COL_MUTED }),
+                        )
+                        .fill(if iso_active { COL_PRIMARY_BG } else { COL_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if iso_active { COL_PRIMARY } else { COL_BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(cols[0].available_width(), 34.0)),
+                    )
+                    .clicked()
+                {
+                    self.state.source_kind = InstallSourceKind::Iso;
+                }
+
+                let bundle_active = self.state.source_kind == InstallSourceKind::Bundle;
+                if cols[1]
+                    .add(
+                        egui::Button::new(
+                            RichText::new("WinLux Bundle (.img.zst)")
+                                .size(12.5)
+                                .strong()
+                                .color(if bundle_active { Color32::WHITE } else { COL_MUTED }),
+                        )
+                        .fill(if bundle_active { COL_PRIMARY_BG } else { COL_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if bundle_active { COL_PRIMARY } else { COL_BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(cols[1].available_width(), 34.0)),
+                    )
+                    .clicked()
+                {
+                    self.state.source_kind = InstallSourceKind::Bundle;
+                }
+            });
+
+            ui.add_space(8.0);
 
             match self.state.source_kind {
                 InstallSourceKind::Iso => {
-                    ui.label(
-                        RichText::new("Select any official Linux .iso (Ubuntu, Mint, Fedora, Arch, CachyOS, Debian). WinLux sets up a UEFI GRUB loopback boot entry.")
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Pick any official Linux .iso (Ubuntu, Mint, Fedora, Arch, CachyOS, Debian). WinLux generates a UEFI GRUB loopback boot entry.",
+                            )
                             .size(11.5)
                             .color(COL_MUTED),
+                        )
+                        .wrap(),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
+                        let edit_w = (ui.available_width() - 190.0).max(200.0);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.state.iso_source_path)
-                                .desired_width((ui.available_width() - 180.0).max(260.0))
-                                .hint_text("e.g. C:\\Users\\You\\Downloads\\ubuntu-24.04-desktop-amd64.iso"),
+                                .desired_width(edit_w)
+                                .hint_text("C:\\Users\\You\\Downloads\\ubuntu-24.04-desktop-amd64.iso"),
                         );
                         if edit.changed() {
                             self.rescan_iso();
                         }
-                        if ui.button("Scan").clicked() {
+                        if ui.add(ghost_button("Scan")).clicked() {
                             self.rescan_iso();
                         }
                         #[cfg(windows)]
-                        if ui.button("Browse .iso...").clicked() {
+                        if ui.add(ghost_button("Browse .iso")).clicked() {
                             if let Some(file) = rfd::FileDialog::new()
                                 .add_filter("Linux ISO Image", &["iso", "ISO"])
                                 .pick_file()
@@ -915,17 +1104,21 @@ impl WinLuxApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        let file_ok = self.iso_info.iso_path.is_file() && self.iso_info.file_size_bytes > 0;
+                        let file_ok =
+                            self.iso_info.iso_path.is_file() && self.iso_info.file_size_bytes > 0;
                         let size_lbl = if file_ok {
-                            format!("ISO File ({:.2} GiB)", self.iso_info.size_gib())
+                            format!("ISO ({:.2} GiB)", self.iso_info.size_gib())
                         } else {
                             "ISO File".to_string()
                         };
-                        status_badge(ui, &size_lbl, file_ok);
-                        let preset_lbl = format!("Preset: {}", self.effective_iso_preset().label());
-                        status_badge(ui, &preset_lbl, file_ok);
+                        status_pill(ui, &size_lbl, file_ok);
+                        status_pill(
+                            ui,
+                            &format!("Preset: {}", self.effective_iso_preset().label()),
+                            file_ok,
+                        );
                         if !self.iso_info.volume_label.is_empty() {
-                            status_badge(ui, &format!("Label: {}", self.iso_info.volume_label), true);
+                            status_pill(ui, &format!("Label: {}", self.iso_info.volume_label), true);
                         }
                         let grub_ok = self.iso_info.external_grub_efi.is_some()
                             || self.iso_info.efi_loader_in_iso.is_some()
@@ -939,7 +1132,7 @@ impl WinLuxApp {
                         } else {
                             "GRUB EFI (missing)"
                         };
-                        status_badge(ui, grub_lbl, grub_ok);
+                        status_pill(ui, grub_lbl, grub_ok);
                     });
 
                     ui.add_space(4.0);
@@ -949,22 +1142,28 @@ impl WinLuxApp {
                             .color(COL_MUTED),
                     )
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("Supply a standalone NTFS-capable GRUB EFI binary if the ISO's own EFI loader lacks ntfs/loopback modules.")
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Use a standalone NTFS-capable GRUB binary if a stock ISO's built-in loader lacks ntfs/loopback modules.",
+                                )
                                 .size(11.0)
-                                .color(COL_MUTED),
+                                .color(COL_DIM),
+                            )
+                            .wrap(),
                         );
                         ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 130.0).max(180.0);
                             let e = ui.add(
                                 egui::TextEdit::singleline(&mut self.custom_grub_efi_input)
-                                    .desired_width((ui.available_width() - 180.0).max(220.0))
-                                    .hint_text("e.g. C:\\WinLux\\boot\\winlux-grubx64.efi"),
+                                    .desired_width(w)
+                                    .hint_text("C:\\WinLux\\boot\\winlux-grubx64.efi"),
                             );
                             if e.changed() {
                                 self.rescan_iso();
                             }
                             #[cfg(windows)]
-                            if ui.button("Browse .efi...").clicked() {
+                            if ui.add(ghost_button("Browse .efi")).clicked() {
                                 if let Some(file) = rfd::FileDialog::new()
                                     .add_filter("UEFI GRUB Loader", &["efi", "EFI"])
                                     .pick_file()
@@ -978,25 +1177,30 @@ impl WinLuxApp {
                 }
                 InstallSourceKind::Bundle => {
                     ui.label(
-                        RichText::new("Select a folder containing rootfs.img.zst, winlux-manifest.json, and winlux-grubx64.efi.")
-                            .size(11.5)
-                            .color(COL_MUTED),
+                        RichText::new(
+                            "Select a folder containing rootfs.img.zst, winlux-manifest.json, and winlux-grubx64.efi.",
+                        )
+                        .size(11.5)
+                        .color(COL_MUTED),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
+                        let edit_w = (ui.available_width() - 190.0).max(200.0);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.bundle_dir_input)
-                                .desired_width((ui.available_width() - 180.0).max(260.0))
-                                .hint_text("e.g. C:\\Downloads\\cachyos-bundle"),
+                                .desired_width(edit_w)
+                                .hint_text("C:\\Downloads\\cachyos-bundle"),
                         );
                         if edit.changed() {
-                            self.artifacts = probe_bundle_dir(&PathBuf::from(self.bundle_dir_input.trim()));
+                            self.artifacts =
+                                probe_bundle_dir(&PathBuf::from(self.bundle_dir_input.trim()));
                         }
-                        if ui.button("Scan").clicked() {
-                            self.artifacts = probe_bundle_dir(&PathBuf::from(self.bundle_dir_input.trim()));
+                        if ui.add(ghost_button("Scan")).clicked() {
+                            self.artifacts =
+                                probe_bundle_dir(&PathBuf::from(self.bundle_dir_input.trim()));
                         }
                         #[cfg(windows)]
-                        if ui.button("Browse Folder...").clicked() {
+                        if ui.add(ghost_button("Browse Folder")).clicked() {
                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                 self.bundle_dir_input = dir.to_string_lossy().to_string();
                                 self.artifacts = probe_bundle_dir(&dir);
@@ -1005,38 +1209,21 @@ impl WinLuxApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        status_badge(ui, "rootfs.img.zst", self.artifacts.rootfs_zst.is_some());
-                        status_badge(ui, "winlux-manifest.json", self.artifacts.manifest_info.is_some());
-                        status_badge(ui, "winlux-grubx64.efi", self.artifacts.grub_efi.is_some());
-                        status_badge(ui, "Secure Boot payload", self.artifacts.has_secure_boot());
+                        status_pill(ui, "rootfs.img.zst", self.artifacts.rootfs_zst.is_some());
+                        status_pill(
+                            ui,
+                            "winlux-manifest.json",
+                            self.artifacts.manifest_info.is_some(),
+                        );
+                        status_pill(ui, "winlux-grubx64.efi", self.artifacts.grub_efi.is_some());
+                        status_pill(
+                            ui,
+                            "Secure Boot payload",
+                            self.artifacts.has_secure_boot(),
+                        );
                     });
                 }
             }
-        });
-
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if self.source_is_ready() {
-                ui.label(RichText::new("✓ Source ready to configure").size(12.0).color(COL_SUCCESS));
-            } else {
-                let hint = match self.state.source_kind {
-                    InstallSourceKind::Iso => "○ Select a .iso image above before installing (you can still preview Step 2).",
-                    InstallSourceKind::Bundle => "○ Select a complete .img.zst bundle folder above before installing.",
-                };
-                ui.label(RichText::new(hint).size(12.0).color(COL_MUTED));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let next_btn = egui::Button::new(
-                    RichText::new("Next: Storage & Options →").strong().color(Color32::WHITE),
-                )
-                .fill(COL_PRIMARY_BG)
-                .stroke(Stroke::new(1.0_f32, COL_PRIMARY))
-                .corner_radius(CornerRadius::same(8))
-                .min_size(Vec2::new(200.0, 34.0));
-                if ui.add(next_btn).clicked() {
-                    self.step = WizardStep::Configure;
-                }
-            });
         });
     }
 
@@ -1048,259 +1235,348 @@ impl WinLuxApp {
                 ui,
                 COL_WARNING,
                 COL_WARNING_BG,
-                "Secure Boot is currently ON. Turn Secure Boot OFF in your UEFI/BIOS before booting stock .iso images or unsigned GRUB loaders.",
+                "Secure Boot is currently ON.",
+                "Turn Secure Boot OFF in your UEFI/BIOS before booting stock .iso images or unsigned GRUB loaders.",
             );
-            ui.add_space(8.0);
+            ui.add_space(10.0);
         }
 
-        egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
-            // Storage card
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!("Storage — {}", entry.name))
-                        .size(14.5)
-                        .strong()
-                        .color(Color32::WHITE),
+        // Storage Card
+        surface_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!("Storage - {}", entry.name))
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                let prev_mode = self.state.mode;
+                ui.radio_value(
+                    &mut self.state.mode,
+                    InstallMode::LoopNtfs,
+                    "Loop Image on Any Drive (Keep Existing Data)",
                 );
-                ui.add_space(6.0);
+                ui.radio_value(
+                    &mut self.state.mode,
+                    InstallMode::DedicatedDrive,
+                    "Dedicated Whole Drive (Erase Non-Windows Disk)",
+                );
+                if self.state.mode != prev_mode {
+                    self.state.dedicated_wipe_ack = false;
+                    self.state.dedicated_confirm_text.clear();
+                }
+            });
+            ui.add_space(8.0);
 
-                ui.horizontal_wrapped(|ui| {
-                    let prev_mode = self.state.mode;
-                    ui.radio_value(
-                        &mut self.state.mode,
-                        InstallMode::LoopNtfs,
-                        "Loop Image on Any Drive (Keep Existing Data)",
-                    );
-                    ui.radio_value(
-                        &mut self.state.mode,
-                        InstallMode::DedicatedDrive,
-                        "Dedicated Whole Drive (Erase Non-Windows Disk)",
-                    );
-                    if self.state.mode != prev_mode {
-                        self.state.dedicated_wipe_ack = false;
-                        self.state.dedicated_confirm_text.clear();
-                    }
-                });
-                ui.add_space(6.0);
-
-                if self.state.mode == InstallMode::DedicatedDrive {
-                    // Auto-select first unlocked non-Windows disk if none selected
-                    let first_unlocked = self
+            if self.state.mode == InstallMode::DedicatedDrive {
+                let first_unlocked = self
+                    .snapshot
+                    .disks
+                    .iter()
+                    .find(|d| !d.is_locked())
+                    .map(|d| d.number);
+                if self.state.selected_disk_number.is_none() {
+                    self.state.selected_disk_number = first_unlocked;
+                }
+                if let Some(sel) = self.state.selected_disk_number {
+                    if self
                         .snapshot
                         .disks
                         .iter()
-                        .find(|d| !d.is_locked())
-                        .map(|d| d.number);
-                    if self.state.selected_disk_number.is_none() {
+                        .any(|d| d.number == sel && d.is_locked())
+                    {
                         self.state.selected_disk_number = first_unlocked;
+                        self.state.dedicated_wipe_ack = false;
+                        self.state.dedicated_confirm_text.clear();
                     }
-                    // Ensure selected disk isn't locked after a refresh
-                    if let Some(sel) = self.state.selected_disk_number {
-                        if self
-                            .snapshot
-                            .disks
-                            .iter()
-                            .any(|d| d.number == sel && d.is_locked())
+                }
+
+                if first_unlocked.is_none() {
+                    alert_banner(
+                        ui,
+                        COL_WARNING,
+                        COL_WARNING_BG,
+                        "No unlocked non-Windows disk found.",
+                        "Connect a secondary SSD/USB drive and click Re-scan System, or switch to Loop Image mode.",
+                    );
+                } else {
+                    let layout_desc = match self.state.source_kind {
+                        InstallSourceKind::Iso => {
+                            "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + NTFS data partition holding the .iso. Metadata & Desktop shortcut stay on your OS drive."
+                        }
+                        InstallSourceKind::Bundle => {
+                            "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + raw Linux root partition. Metadata & Desktop shortcut stay on your OS drive."
+                        }
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(layout_desc).size(11.5).color(COL_MUTED))
+                            .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    for d in &self.snapshot.disks {
+                        let enabled = !d.is_locked();
+                        let selected = self.state.selected_disk_number == Some(d.number);
+                        if ui
+                            .add_enabled(enabled, egui::RadioButton::new(selected, d.display_name()))
+                            .clicked()
+                            && self.state.selected_disk_number != Some(d.number)
                         {
-                            self.state.selected_disk_number = first_unlocked;
+                            self.state.selected_disk_number = Some(d.number);
                             self.state.dedicated_wipe_ack = false;
                             self.state.dedicated_confirm_text.clear();
                         }
                     }
 
-                    if first_unlocked.is_none() {
-                        alert_banner(
-                            ui,
-                            COL_WARNING,
-                            COL_WARNING_BG,
-                            "No unlocked non-Windows physical disk detected. Connect a secondary SSD/USB drive and click 'Re-scan System', or switch to Loop Image mode.",
-                        );
-                    } else {
-                        let layout_desc = match self.state.source_kind {
-                            InstallSourceKind::Iso => {
-                                "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + NTFS data partition holding the .iso. Windows metadata & Desktop shortcut stay on your OS drive."
-                            }
-                            InstallSourceKind::Bundle => {
-                                "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + raw Linux root partition. Windows metadata & Desktop shortcut stay on your OS drive."
-                            }
-                        };
-                        ui.label(RichText::new(layout_desc).size(11.5).color(COL_MUTED));
-                        ui.add_space(4.0);
-                        for d in &self.snapshot.disks {
-                            let enabled = !d.is_locked();
-                            let selected = self.state.selected_disk_number == Some(d.number);
-                            if ui
-                                .add_enabled(enabled, egui::RadioButton::new(selected, d.display_name()))
-                                .clicked()
-                                && self.state.selected_disk_number != Some(d.number)
-                            {
-                                self.state.selected_disk_number = Some(d.number);
-                                self.state.dedicated_wipe_ack = false;
-                                self.state.dedicated_confirm_text.clear();
-                            }
-                        }
-
-                        if let Some(sel_num) = self.state.selected_disk_number {
-                            if let Some(disk) = self.snapshot.disks.iter().find(|d| d.number == sel_num) {
-                                ui.add_space(8.0);
-                                let phrase = self.state.expected_erase_phrase();
-                                let confirmed = self.state.dedicated_confirmation_ok();
-                                egui::Frame::new()
-                                    .fill(if confirmed { COL_SUCCESS_BG } else { COL_DANGER_BG })
-                                    .stroke(Stroke::new(
-                                        1.2_f32,
-                                        if confirmed { COL_SUCCESS } else { COL_DANGER },
-                                    ))
-                                    .corner_radius(CornerRadius::same(8))
-                                    .inner_margin(Margin::same(12))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new("Destructive Wipe Confirmation")
-                                                    .size(13.0)
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            );
-                                            if confirmed {
-                                                pill_badge(ui, "✓ Confirmed", COL_SUCCESS, COL_SUCCESS_BG);
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.checkbox(
-                                            &mut self.state.dedicated_wipe_ack,
-                                            format!(
-                                                "I understand Disk {} ({}, {:.1} GiB) will be completely erased and formatted as GPT.",
-                                                disk.number, disk.friendly_name, disk.size_gib
-                                            ),
+                    if let Some(sel_num) = self.state.selected_disk_number {
+                        if let Some(disk) = self.snapshot.disks.iter().find(|d| d.number == sel_num)
+                        {
+                            ui.add_space(8.0);
+                            let phrase = self.state.expected_erase_phrase();
+                            let confirmed = self.state.dedicated_confirmation_ok();
+                            egui::Frame::new()
+                                .fill(if confirmed {
+                                    COL_SUCCESS_BG
+                                } else {
+                                    COL_DANGER_BG
+                                })
+                                .stroke(Stroke::new(
+                                    1.2_f32,
+                                    if confirmed { COL_SUCCESS } else { COL_DANGER },
+                                ))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        paint_dot(
+                                            ui,
+                                            if confirmed { COL_SUCCESS } else { COL_DANGER },
+                                            4.0,
                                         );
-                                        ui.horizontal(|ui| {
-                                            ui.label(format!("Type {} to confirm:", phrase));
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut self.state.dedicated_confirm_text)
-                                                    .desired_width(170.0)
-                                                    .hint_text(&phrase),
+                                        ui.label(
+                                            RichText::new("Destructive Wipe Confirmation")
+                                                .size(13.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        if confirmed {
+                                            pill_badge(
+                                                ui,
+                                                "Confirmed",
+                                                COL_SUCCESS,
+                                                COL_SUCCESS_BG,
+                                                false,
                                             );
-                                        });
+                                        }
                                     });
-                            }
+                                    ui.add_space(4.0);
+                                    ui.checkbox(
+                                        &mut self.state.dedicated_wipe_ack,
+                                        format!(
+                                            "I understand Disk {} ({}, {:.1} GiB) will be completely erased and formatted as GPT.",
+                                            disk.number, disk.friendly_name, disk.size_gib
+                                        ),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("Type {phrase} to confirm:"));
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.state.dedicated_confirm_text,
+                                            )
+                                            .desired_width(170.0)
+                                            .hint_text(&phrase),
+                                        );
+                                    });
+                                });
                         }
                     }
+                }
 
-                    if self.state.source_kind == InstallSourceKind::Iso {
-                        ui.add_space(6.0);
+                if self.state.source_kind == InstallSourceKind::Iso {
+                    ui.add_space(8.0);
+                    egui::ComboBox::from_label("ISO Boot Preset")
+                        .selected_text(self.state.iso_boot_preset.label())
+                        .show_ui(ui, |ui| {
+                            for p in IsoBootPreset::all() {
+                                ui.selectable_value(
+                                    &mut self.state.iso_boot_preset,
+                                    *p,
+                                    p.label(),
+                                );
+                            }
+                        });
+                    ui.label(
+                        RichText::new(format!(
+                            "Active preset: {}",
+                            self.effective_iso_preset().label()
+                        ))
+                        .size(11.0)
+                        .color(COL_DIM),
+                    );
+                }
+            } else {
+                let prev_drive = self.state.target_drive.clone();
+                egui::ComboBox::from_label("Target Drive (Internal or USB)")
+                    .selected_text(format!("{}:\\", self.state.target_drive))
+                    .show_ui(ui, |ui| {
+                        for v in &self.snapshot.volumes {
+                            if ui
+                                .selectable_value(
+                                    &mut self.state.target_drive,
+                                    v.letter.clone(),
+                                    v.display_name(),
+                                )
+                                .clicked()
+                            {
+                                self.state.host_uuid = v.uuid.clone();
+                            }
+                        }
+                    });
+                if self.state.target_drive != prev_drive {
+                    self.state.install_folder =
+                        format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
+                }
+                if let Some(v) = self
+                    .snapshot
+                    .volumes
+                    .iter()
+                    .find(|v| v.letter == self.state.target_drive)
+                {
+                    free_space_bar(ui, v);
+                }
+                ui.add_space(6.0);
+                match self.state.source_kind {
+                    InstallSourceKind::Iso => {
+                        ui.checkbox(
+                            &mut self.state.iso_copy_to_install_dir,
+                            "Copy .iso into the WinLux folder (recommended)",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Install Folder:");
+                            let w = (ui.available_width() - 10.0).max(200.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.state.install_folder)
+                                    .desired_width(w.min(420.0)),
+                            );
+                        });
+                        ui.add_space(4.0);
                         egui::ComboBox::from_label("ISO Boot Preset")
                             .selected_text(self.state.iso_boot_preset.label())
                             .show_ui(ui, |ui| {
                                 for p in IsoBootPreset::all() {
-                                    ui.selectable_value(&mut self.state.iso_boot_preset, *p, p.label());
+                                    ui.selectable_value(
+                                        &mut self.state.iso_boot_preset,
+                                        *p,
+                                        p.label(),
+                                    );
                                 }
                             });
                         ui.label(
-                            RichText::new(format!("Active preset: {}", self.effective_iso_preset().label()))
-                                .size(11.0)
-                                .color(COL_MUTED),
-                        );
-                    }
-                } else {
-                    // LoopNtfs mode: any Fixed or Removable volume without wiping it
-                    let prev_drive = self.state.target_drive.clone();
-                    egui::ComboBox::from_label("Target Drive (Internal or USB)")
-                        .selected_text(format!("{}:\\", self.state.target_drive))
-                        .show_ui(ui, |ui| {
-                            for v in &self.snapshot.volumes {
-                                if ui
-                                    .selectable_value(&mut self.state.target_drive, v.letter.clone(), v.display_name())
-                                    .clicked()
-                                {
-                                    self.state.host_uuid = v.uuid.clone();
-                                }
-                            }
-                        });
-                    if self.state.target_drive != prev_drive {
-                        self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
-                    }
-                    if let Some(v) = self.snapshot.volumes.iter().find(|v| v.letter == self.state.target_drive) {
-                        free_space_bar(ui, v);
-                    }
-                    ui.add_space(4.0);
-                    match self.state.source_kind {
-                        InstallSourceKind::Iso => {
-                            ui.checkbox(
-                                &mut self.state.iso_copy_to_install_dir,
-                                "Copy .iso into the WinLux folder (recommended — keeps boot path intact even if you clean Downloads)",
-                            );
-                            ui.horizontal(|ui| {
-                                ui.label("Install Folder:");
-                                ui.add(egui::TextEdit::singleline(&mut self.state.install_folder).desired_width(340.0));
-                            });
-                            ui.add_space(4.0);
-                            egui::ComboBox::from_label("ISO Boot Preset")
-                                .selected_text(self.state.iso_boot_preset.label())
-                                .show_ui(ui, |ui| {
-                                    for p in IsoBootPreset::all() {
-                                        ui.selectable_value(&mut self.state.iso_boot_preset, *p, p.label());
-                                    }
-                                });
-                            ui.label(
-                                RichText::new(format!("Active preset: {}", self.effective_iso_preset().label()))
-                                    .size(11.0)
-                                    .color(COL_MUTED),
-                            );
-                        }
-                        InstallSourceKind::Bundle => {
-                            ui.horizontal(|ui| {
-                                ui.label("Install Folder:");
-                                ui.add(egui::TextEdit::singleline(&mut self.state.install_folder).desired_width(340.0));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Disk Size (GiB):");
-                                ui.add(egui::Slider::new(&mut self.state.size_gib, entry.min_gib.max(8)..=256));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label("Root Filesystem:");
-                                ui.radio_value(&mut self.state.root_fs, "ext4".to_string(), "ext4 (best resize)");
-                                ui.radio_value(&mut self.state.root_fs, "btrfs".to_string(), "btrfs (snapshots / zstd)");
-                            });
-                        }
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-
-            // Options card
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                match self.state.source_kind {
-                    InstallSourceKind::Iso => {
-                        ui.label(RichText::new("Desktop Shortcut & Entry Details").size(14.5).strong().color(Color32::WHITE));
-                        ui.add_space(6.0);
-                        egui::Grid::new("iso_opts").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                            ui.label("Display Name:");
-                            ui.add(egui::TextEdit::singleline(&mut self.state.distro_name).desired_width(240.0));
-                            ui.end_row();
-                            ui.label("Distro ID:");
-                            ui.label(RichText::new(&self.state.distro_id).monospace().color(COL_PRIMARY));
-                            ui.end_row();
-                        });
-                        ui.add_space(4.0);
-                        ui.checkbox(
-                            &mut self.state.add_desktop_icon,
-                            "Add distro icon shortcut to Windows Desktop after setup",
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Note: Live ISOs boot into their own built-in live session and installer, so Linux username/password provisioning is skipped in ISO mode.")
-                                .size(11.5)
-                                .color(COL_MUTED),
+                            RichText::new(format!(
+                                "Active preset: {}",
+                                self.effective_iso_preset().label()
+                            ))
+                            .size(11.0)
+                            .color(COL_DIM),
                         );
                     }
                     InstallSourceKind::Bundle => {
-                        ui.label(RichText::new("Linux Account & Desktop Integration").size(14.5).strong().color(Color32::WHITE));
-                        ui.add_space(6.0);
-                        egui::Grid::new("linux_opts").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Install Folder:");
+                            let w = (ui.available_width() - 10.0).max(200.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.state.install_folder)
+                                    .desired_width(w.min(420.0)),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Disk Size (GiB):");
+                            ui.add(egui::Slider::new(
+                                &mut self.state.size_gib,
+                                entry.min_gib.max(8)..=256,
+                            ));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Root Filesystem:");
+                            ui.radio_value(
+                                &mut self.state.root_fs,
+                                "ext4".to_string(),
+                                "ext4 (best resize)",
+                            );
+                            ui.radio_value(
+                                &mut self.state.root_fs,
+                                "btrfs".to_string(),
+                                "btrfs (snapshots / zstd)",
+                            );
+                        });
+                    }
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // Options Card
+        surface_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match self.state.source_kind {
+                InstallSourceKind::Iso => {
+                    ui.label(
+                        RichText::new("Desktop Shortcut & Entry Details")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    egui::Grid::new("iso_opts")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Display Name:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.state.distro_name)
+                                    .desired_width(260.0),
+                            );
+                            ui.end_row();
+                            ui.label("Distro ID:");
+                            ui.label(
+                                RichText::new(&self.state.distro_id)
+                                    .monospace()
+                                    .color(COL_PRIMARY),
+                            );
+                            ui.end_row();
+                        });
+                    ui.add_space(4.0);
+                    ui.checkbox(
+                        &mut self.state.add_desktop_icon,
+                        "Add distro icon shortcut to Windows Desktop after setup",
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Live ISOs boot into their own built-in session/installer, so Linux account setup is skipped.",
+                            )
+                            .size(11.5)
+                            .color(COL_DIM),
+                        )
+                        .wrap(),
+                    );
+                }
+                InstallSourceKind::Bundle => {
+                    ui.label(
+                        RichText::new("Linux Account & Desktop Integration")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    egui::Grid::new("linux_opts")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
                             ui.label("Username:");
                             ui.text_edit_singleline(&mut self.state.username);
                             ui.end_row();
@@ -1314,146 +1590,157 @@ impl WinLuxApp {
                             ui.text_edit_singleline(&mut self.state.keymap);
                             ui.end_row();
                         });
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut self.state.autologin, "Enable automatic console/TTY login");
-                        ui.checkbox(
-                            &mut self.state.add_desktop_icon,
-                            "Add distro icon shortcut to Windows Desktop after installation",
-                        );
-                        let has_sb = self.artifacts.has_secure_boot();
-                        if !has_sb {
-                            self.state.secure_boot = false;
-                        }
-                        ui.add_enabled(
-                            has_sb,
-                            egui::Checkbox::new(
-                                &mut self.state.secure_boot,
-                                if has_sb {
-                                    "Use Secure Boot shim + MOK payload"
-                                } else {
-                                    "Use Secure Boot shim + MOK payload (bundle lacks signed Secure Boot files)"
-                                },
-                            ),
-                        );
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-
-            // Post-Install Script card (Optional)
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Post-Install Script (Optional)")
-                        .size(14.5)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.label(
-                    RichText::new("Attach any supported script (.sh, .bash, .py, .pl, .zsh) for installing software, drivers, or tweaks. WinLux automatically converts Windows CRLF endings to Unix LF.")
-                        .size(11.5)
-                        .color(COL_MUTED),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.state.post_install_script_path)
-                            .desired_width((ui.available_width() - 210.0).max(240.0))
-                            .hint_text("e.g. C:\\Scripts\\my-setup.sh"),
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut self.state.autologin, "Enable automatic console/TTY login");
+                    ui.checkbox(
+                        &mut self.state.add_desktop_icon,
+                        "Add distro icon shortcut to Windows Desktop after installation",
                     );
-                    #[cfg(windows)]
-                    if ui.button("Browse Script...").clicked() {
-                        if let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Supported Scripts", &["sh", "bash", "py", "pl", "zsh"])
-                            .pick_file()
-                        {
-                            self.state.post_install_script_path = file.to_string_lossy().to_string();
-                        }
+                    let has_sb = self.artifacts.has_secure_boot();
+                    if !has_sb {
+                        self.state.secure_boot = false;
                     }
-                    if !self.state.post_install_script_path.is_empty() && ui.button("Clear").clicked() {
-                        self.state.post_install_script_path.clear();
-                    }
-                });
-
-                let sp = self.state.post_install_script_path.trim().to_string();
-                if !sp.is_empty() {
-                    let path_buf = PathBuf::from(&sp);
-                    let exists = path_buf.is_file();
-                    let interp = detect_script_interpreter(&sp);
-                    let fname = path_buf
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| sp.clone());
-                    let size_kib = std::fs::metadata(&path_buf)
-                        .map(|m| m.len() as f64 / 1024.0)
-                        .unwrap_or(0.0);
-
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if exists {
-                            pill_badge(ui, &format!("✓ {fname} ({size_kib:.1} KiB)"), COL_SUCCESS, COL_SUCCESS_BG);
-                        } else {
-                            pill_badge(ui, "✕ File not found", COL_DANGER, COL_DANGER_BG);
-                        }
-                        if let Some(i) = interp {
-                            pill_badge(ui, &format!("Interpreter: {i}"), COL_PRIMARY, COL_PRIMARY_BG);
-                        } else {
-                            pill_badge(ui, "✕ Unsupported extension", COL_DANGER, COL_DANGER_BG);
-                        }
-                        pill_badge(ui, "✓ Auto LF-normalized", COL_SUCCESS, COL_SUCCESS_BG);
-                    });
-
-                    ui.add_space(6.0);
-                    match self.state.source_kind {
-                        InstallSourceKind::Bundle => {
-                            ui.checkbox(
-                                &mut self.state.post_install_auto_run,
-                                "Auto-run on first boot (also adds a Desktop shortcut to re-run anytime)",
-                            );
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("Run as:").size(12.0).color(COL_MUTED));
-                                ui.radio_value(
-                                    &mut self.state.post_install_run_as,
-                                    PostInstallRunAs::User,
-                                    "Normal User — opens terminal on first login (Recommended)",
-                                );
-                                ui.radio_value(
-                                    &mut self.state.post_install_run_as,
-                                    PostInstallRunAs::Root,
-                                    "Root — unattended service after network-online",
-                                );
-                            });
-                        }
-                        InstallSourceKind::Iso => {
-                            ui.label(
-                                RichText::new("Note: Stock Live ISOs cannot auto-execute custom scripts before boot. WinLux stages this script (LF-normalized) in WinLux\\<id>\\post-install\\ so you can run it right after booting.")
-                                    .size(11.5)
-                                    .color(COL_MUTED),
-                            );
-                        }
-                    }
+                    ui.add_enabled(
+                        has_sb,
+                        egui::Checkbox::new(
+                            &mut self.state.secure_boot,
+                            if has_sb {
+                                "Use Secure Boot shim + MOK payload"
+                            } else {
+                                "Use Secure Boot shim + MOK payload (bundle lacks signed files)"
+                            },
+                        ),
+                    );
                 }
-            });
+            }
         });
 
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui.button("← Back").clicked() {
-                self.step = WizardStep::SelectDistro;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let next_btn = egui::Button::new(
-                    RichText::new("Next: Review & Install →").strong().color(Color32::WHITE),
+
+        // Post-Install Script Card (Optional)
+        surface_card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Post-Install Script (Optional)")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Attach any .sh, .bash, .py, .pl, or .zsh script for installing software, drivers, or tweaks. CRLF line endings are converted to Unix LF automatically.",
+                    )
+                    .size(11.5)
+                    .color(COL_MUTED),
                 )
-                .fill(COL_PRIMARY_BG)
-                .stroke(Stroke::new(1.0_f32, COL_PRIMARY))
-                .corner_radius(CornerRadius::same(8))
-                .min_size(Vec2::new(200.0, 34.0));
-                if ui.add(next_btn).clicked() {
-                    self.step = WizardStep::ReviewAndInstall;
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 200.0).max(180.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.post_install_script_path)
+                        .desired_width(w)
+                        .hint_text("C:\\Scripts\\my-setup.sh"),
+                );
+                #[cfg(windows)]
+                if ui.add(ghost_button("Browse Script")).clicked() {
+                    if let Some(file) = rfd::FileDialog::new()
+                        .add_filter("Supported Scripts", &["sh", "bash", "py", "pl", "zsh"])
+                        .pick_file()
+                    {
+                        self.state.post_install_script_path = file.to_string_lossy().to_string();
+                    }
+                }
+                if !self.state.post_install_script_path.is_empty()
+                    && ui.add(ghost_button("Clear")).clicked()
+                {
+                    self.state.post_install_script_path.clear();
                 }
             });
+
+            let sp = self.state.post_install_script_path.trim().to_string();
+            if !sp.is_empty() {
+                let path_buf = PathBuf::from(&sp);
+                let exists = path_buf.is_file();
+                let interp = detect_script_interpreter(&sp);
+                let fname = path_buf
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| sp.clone());
+                let size_kib = std::fs::metadata(&path_buf)
+                    .map(|m| m.len() as f64 / 1024.0)
+                    .unwrap_or(0.0);
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if exists {
+                        pill_badge(
+                            ui,
+                            &format!("{fname} ({size_kib:.1} KiB)"),
+                            COL_SUCCESS,
+                            COL_SUCCESS_BG,
+                            true,
+                        );
+                    } else {
+                        pill_badge(ui, "File not found", COL_DANGER, COL_DANGER_BG, true);
+                    }
+                    if let Some(i) = interp {
+                        pill_badge(
+                            ui,
+                            &format!("Interpreter: {i}"),
+                            COL_PRIMARY,
+                            COL_PRIMARY_BG,
+                            false,
+                        );
+                    } else {
+                        pill_badge(
+                            ui,
+                            "Unsupported extension",
+                            COL_DANGER,
+                            COL_DANGER_BG,
+                            true,
+                        );
+                    }
+                    pill_badge(ui, "Auto LF-normalized", COL_SUCCESS, COL_SUCCESS_BG, true);
+                });
+
+                ui.add_space(6.0);
+                match self.state.source_kind {
+                    InstallSourceKind::Bundle => {
+                        ui.checkbox(
+                            &mut self.state.post_install_auto_run,
+                            "Auto-run on first boot (plus Desktop shortcut to re-run anytime)",
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Run as:").size(12.0).color(COL_MUTED));
+                            ui.radio_value(
+                                &mut self.state.post_install_run_as,
+                                PostInstallRunAs::User,
+                                "Normal User (terminal on first login)",
+                            );
+                            ui.radio_value(
+                                &mut self.state.post_install_run_as,
+                                PostInstallRunAs::Root,
+                                "Root (unattended service)",
+                            );
+                        });
+                    }
+                    InstallSourceKind::Iso => {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "In ISO mode, WinLux stages the LF-normalized script in WinLux\\<id>\\post-install\\ ready to run after booting.",
+                                )
+                                .size(11.5)
+                                .color(COL_DIM),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+            }
         });
     }
 
@@ -1464,24 +1751,37 @@ impl WinLuxApp {
         let script_trimmed = self.state.post_install_script_path.trim().to_string();
         let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
 
-        // 2-column summary table
-        card_frame().show(ui, |ui| {
+        // Summary Card
+        surface_card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Installation Summary").size(15.0).strong().color(Color32::WHITE));
+            ui.label(
+                RichText::new("Installation Summary")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
             ui.add_space(6.0);
             egui::Grid::new("review_summary")
                 .num_columns(2)
                 .spacing([20.0, 6.0])
                 .show(ui, |ui| {
-                    summary_row(ui, "Distro", &format!("{} ({})", self.state.distro_name, self.state.distro_id));
+                    summary_row(
+                        ui,
+                        "Distro",
+                        &format!("{} ({})", self.state.distro_name, self.state.distro_id),
+                    );
                     match self.state.source_kind {
                         InstallSourceKind::Iso => {
                             let src = if self.state.iso_source_path.trim().is_empty() {
                                 "(not selected)".to_string()
                             } else {
-                                format!("{} ({:.2} GiB)", self.state.iso_source_path.trim(), self.iso_info.size_gib())
+                                format!(
+                                    "{} ({:.2} GiB)",
+                                    self.state.iso_source_path.trim(),
+                                    self.iso_info.size_gib()
+                                )
                             };
-                            summary_row(ui, "Source", &format!("ISO Image — {src}"));
+                            summary_row(ui, "Source", &format!("ISO Image - {src}"));
                             summary_row(ui, "Boot Preset", self.effective_iso_preset().label());
                             if self.state.mode == InstallMode::LoopNtfs {
                                 summary_row(
@@ -1496,9 +1796,21 @@ impl WinLuxApp {
                             }
                         }
                         InstallSourceKind::Bundle => {
-                            summary_row(ui, "Source", &format!("WinLux Bundle — {}", self.bundle_dir_input.trim()));
-                            summary_row(ui, "Size / FS", &format!("{} GiB ({})", self.state.size_gib, self.state.root_fs));
-                            summary_row(ui, "Account", &format!("{} @ {}", self.state.username, self.state.hostname));
+                            summary_row(
+                                ui,
+                                "Source",
+                                &format!("WinLux Bundle - {}", self.bundle_dir_input.trim()),
+                            );
+                            summary_row(
+                                ui,
+                                "Size / FS",
+                                &format!("{} GiB ({})", self.state.size_gib, self.state.root_fs),
+                            );
+                            summary_row(
+                                ui,
+                                "Account",
+                                &format!("{} @ {}", self.state.username, self.state.hostname),
+                            );
                         }
                     }
                     summary_row(ui, "Install Mode", self.state.mode.label());
@@ -1529,7 +1841,8 @@ impl WinLuxApp {
                             .file_name()
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_else(|| script_trimmed.clone());
-                        let interp = detect_script_interpreter(&script_trimmed).unwrap_or("unsupported");
+                        let interp =
+                            detect_script_interpreter(&script_trimmed).unwrap_or("unsupported");
                         match self.state.source_kind {
                             InstallSourceKind::Bundle => {
                                 let mode = if self.state.post_install_auto_run {
@@ -1554,25 +1867,30 @@ impl WinLuxApp {
         ui.add_space(10.0);
 
         // Pre-flight Checklist
-        card_frame().show(ui, |ui| {
+        surface_card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Pre-flight Checklist").size(14.0).strong().color(Color32::WHITE));
-            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Pre-flight Checklist")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if source_ok {
-                    checklist_line(ui, COL_SUCCESS, "✓", "Installation source verified and ready.");
+                    checklist_line(ui, COL_SUCCESS, "Installation source verified and ready.");
                 } else {
-                    checklist_line(ui, COL_DANGER, "✕", "Installation source is missing or incomplete.");
-                    if ui.small_button("← Go to Step 1").clicked() {
+                    checklist_line(ui, COL_DANGER, "Installation source is missing or incomplete.");
+                    if ui.add(ghost_button("< Go to Step 1")).clicked() {
                         self.step = WizardStep::SelectDistro;
                     }
                 }
             });
             if errs.is_empty() {
-                checklist_line(ui, COL_SUCCESS, "✓", "Configuration validated cleanly.");
+                checklist_line(ui, COL_SUCCESS, "Configuration validated cleanly.");
             } else {
                 for e in &errs {
-                    checklist_line(ui, COL_DANGER, "✕", e);
+                    checklist_line(ui, COL_DANGER, e);
                 }
             }
             if self.state.mode == InstallMode::DedicatedDrive {
@@ -1581,7 +1899,6 @@ impl WinLuxApp {
                         checklist_line(
                             ui,
                             COL_SUCCESS,
-                            "✓",
                             &format!(
                                 "Destructive wipe confirmed for Disk {}.",
                                 self.state.selected_disk_number.unwrap_or(0)
@@ -1591,10 +1908,9 @@ impl WinLuxApp {
                         checklist_line(
                             ui,
                             COL_DANGER,
-                            "✕",
-                            "Complete the destructive wipe confirmation in Step 2 before installing.",
+                            "Complete the destructive wipe confirmation in Step 2.",
                         );
-                        if ui.small_button("← Go to Step 2").clicked() {
+                        if ui.add(ghost_button("< Go to Step 2")).clicked() {
                             self.step = WizardStep::Configure;
                         }
                     }
@@ -1604,14 +1920,14 @@ impl WinLuxApp {
                 checklist_line(
                     ui,
                     COL_DANGER,
-                    "✕",
                     "Post-install script file not found. Update or clear it in Step 2.",
                 );
-            } else if !script_trimmed.is_empty() && detect_script_interpreter(&script_trimmed).is_some() {
+            } else if !script_trimmed.is_empty()
+                && detect_script_interpreter(&script_trimmed).is_some()
+            {
                 checklist_line(
                     ui,
                     COL_SUCCESS,
-                    "✓",
                     "Post-install script ready (will be normalized to Unix LF).",
                 );
             }
@@ -1619,251 +1935,261 @@ impl WinLuxApp {
                 checklist_line(
                     ui,
                     COL_WARNING,
-                    "⚠",
-                    "Windows Fast Startup is ON. Disable it in Settings & Tools before writing to NTFS from Linux.",
+                    "Windows Fast Startup is ON. Disable it in Settings & Tools before writing NTFS from Linux.",
                 );
             }
             if self.snapshot.secure_boot_enabled && !self.state.secure_boot {
                 checklist_line(
                     ui,
                     COL_WARNING,
-                    "⚠",
                     "Secure Boot is ON. Turn it OFF in UEFI/BIOS before booting stock ISOs or unsigned GRUB.",
                 );
             }
             checklist_line(
                 ui,
                 COL_SUCCESS,
-                "✓",
                 "Windows stays your default OS (registered with displayorder /addlast).",
             );
-        });
-
-        ui.add_space(10.0);
-
-        // Action bar
-        let can_install =
-            !self.installing && errs.is_empty() && source_ok && confirm_ok && script_exists;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.installing, egui::Button::new("← Back")).clicked() {
-                self.step = WizardStep::Configure;
-            }
-            if ui.button("Export Dry-Run JSON").clicked() {
-                match serde_json::to_string_pretty(&self.state.to_install_config()) {
-                    Ok(json) => {
-                        let out = PathBuf::from(format!("winlux-{}-dryrun.json", self.state.distro_id));
-                        match std::fs::write(&out, json) {
-                            Ok(()) => self.set_toast(ToastKind::Success, format!("Exported {}", out.display())),
-                            Err(e) => self.set_toast(ToastKind::Error, format!("Export failed: {e}")),
-                        }
-                    }
-                    Err(e) => self.set_toast(ToastKind::Error, format!("Serialize failed: {e}")),
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let install_lbl = format!("Install {}", self.state.distro_name);
-                let btn = egui::Button::new(RichText::new(install_lbl).strong().color(Color32::WHITE))
-                    .fill(if can_install { COL_SUCCESS_BG } else { COL_ELEVATED })
-                    .stroke(Stroke::new(1.0_f32, if can_install { COL_SUCCESS } else { COL_BORDER }))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(Vec2::new(170.0, 36.0));
-                if ui.add_enabled(can_install, btn).clicked() {
-                    let (tx, rx) = mpsc::channel();
-                    self.deploy_rx = Some(rx);
-                    self.installing = true;
-                    self.install_succeeded = false;
-                    self.progress = 0.0;
-                    self.progress_label = "Starting installation...".to_string();
-                    self.logs.clear();
-                    let st = self.state.clone();
-                    let entry = self.selected_entry().clone();
-                    match st.source_kind {
-                        InstallSourceKind::Iso => {
-                            let info = self.iso_info.clone();
-                            std::thread::spawn(move || deploy_iso_distro(st, entry, info, tx));
-                        }
-                        InstallSourceKind::Bundle => {
-                            let arts = self.artifacts.clone();
-                            std::thread::spawn(move || deploy_distro(st, entry, arts, tx));
-                        }
-                    }
-                }
-            });
         });
 
         if self.installing || !self.logs.is_empty() {
             ui.add_space(10.0);
             ui.add(
                 egui::ProgressBar::new(self.progress)
-                    .text(&self.progress_label)
+                    .desired_height(18.0)
+                    .text(RichText::new(&self.progress_label).size(11.0).color(Color32::WHITE))
                     .fill(COL_PRIMARY),
             );
-            ui.add_space(6.0);
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .max_height(125.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &self.logs {
-                            ui.label(RichText::new(line).monospace().size(11.0).color(COL_TEXT));
-                        }
-                    });
-            });
-            if self.install_succeeded && !self.installing {
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Go to Installed Distros →").strong().color(Color32::WHITE))
-                                .fill(COL_PRIMARY_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_PRIMARY)),
-                        )
-                        .clicked()
-                    {
-                        self.tab = NavTab::Dashboard;
-                    }
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(COL_BLACK)
+                .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("install_logs")
+                        .max_height(160.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.logs {
+                                ui.label(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(COL_TEXT),
+                                );
+                            }
+                        });
                 });
-            }
         }
     }
 
     fn render_settings(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Settings & Tools").size(22.0).strong().color(Color32::WHITE));
+            ui.label(
+                RichText::new("Settings & Tools")
+                    .size(24.0)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Re-scan System").clicked() {
+                if ui.add(ghost_button("Re-scan System")).clicked() {
                     self.refresh_system();
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            // Firmware & System Health
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("System Health & Firmware").size(14.5).strong().color(Color32::WHITE));
-                ui.add_space(6.0);
-                egui::Grid::new("sys_health_grid").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
-                    summary_row(
-                        ui,
-                        "Environment",
-                        if self.snapshot.is_windows { "Windows (Live Mode)" } else { "Linux (UI Preview Mode)" },
+        egui::ScrollArea::vertical()
+            .id_salt("settings_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                surface_card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("System Health & Firmware")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
                     );
-                    summary_row(
-                        ui,
-                        "Boot Firmware",
-                        if self.snapshot.uefi_mode { "UEFI" } else { "Legacy BIOS / Unknown" },
-                    );
-                    summary_row(
-                        ui,
-                        "Secure Boot",
-                        if self.snapshot.secure_boot_enabled {
-                            "Enabled (turn OFF for stock ISOs / unsigned GRUB)"
-                        } else {
-                            "Disabled (recommended)"
-                        },
-                    );
-                    let fs_str = match self.snapshot.fast_startup_enabled {
-                        Some(true) => "Enabled (disable before mounting NTFS rw from Linux)",
-                        Some(false) => "Disabled (safe)",
-                        None => "Unknown",
-                    };
-                    summary_row(ui, "Windows Fast Startup", fs_str);
-                });
-                if self.snapshot.is_windows && self.snapshot.fast_startup_enabled == Some(true) {
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Disable Fast Startup (powercfg /h off)").strong().color(Color32::WHITE))
-                                .fill(COL_WARNING_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_WARNING)),
-                        )
-                        .clicked()
+                    ui.add_space(6.0);
+                    egui::Grid::new("sys_health_grid")
+                        .num_columns(2)
+                        .spacing([20.0, 6.0])
+                        .show(ui, |ui| {
+                            summary_row(
+                                ui,
+                                "Environment",
+                                if self.snapshot.is_windows {
+                                    "Windows (Live Mode)"
+                                } else {
+                                    "Linux (UI Preview Mode)"
+                                },
+                            );
+                            summary_row(
+                                ui,
+                                "Boot Firmware",
+                                if self.snapshot.uefi_mode {
+                                    "UEFI"
+                                } else {
+                                    "Legacy BIOS / Unknown"
+                                },
+                            );
+                            summary_row(
+                                ui,
+                                "Secure Boot",
+                                if self.snapshot.secure_boot_enabled {
+                                    "Enabled (turn OFF for stock ISOs / unsigned GRUB)"
+                                } else {
+                                    "Disabled (recommended)"
+                                },
+                            );
+                            let fs_str = match self.snapshot.fast_startup_enabled {
+                                Some(true) => {
+                                    "Enabled (disable before mounting NTFS rw from Linux)"
+                                }
+                                Some(false) => "Disabled (safe)",
+                                None => "Unknown",
+                            };
+                            summary_row(ui, "Windows Fast Startup", fs_str);
+                        });
+                    if self.snapshot.is_windows && self.snapshot.fast_startup_enabled == Some(true)
                     {
-                        match disable_fast_startup() {
-                            Ok(msg) => {
-                                self.set_toast(ToastKind::Success, msg);
-                                self.snapshot = probe_system();
+                        ui.add_space(10.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Disable Fast Startup (powercfg /h off)")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(COL_WARNING_BG)
+                                .stroke(Stroke::new(1.0_f32, COL_WARNING))
+                                .corner_radius(CornerRadius::same(8)),
+                            )
+                            .clicked()
+                        {
+                            match disable_fast_startup() {
+                                Ok(msg) => {
+                                    self.set_toast(ToastKind::Success, msg);
+                                    self.snapshot = probe_system();
+                                }
+                                Err(e) => self.set_toast(ToastKind::Error, format!("{e:#}")),
                             }
-                            Err(e) => self.set_toast(ToastKind::Error, format!("{e:#}")),
                         }
                     }
-                }
-            });
+                });
 
-            ui.add_space(10.0);
+                ui.add_space(10.0);
 
-            // Detected Volumes & Physical Disks
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Detected Volumes").size(14.5).strong().color(Color32::WHITE));
-                ui.add_space(6.0);
-                for v in &self.snapshot.volumes {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(v.display_name()).strong().color(COL_TEXT));
-                        if v.is_system {
-                            pill_badge(ui, "OS", COL_PRIMARY, COL_PRIMARY_BG);
-                        }
-                        let uuid_str = v.uuid.as_deref().unwrap_or("UUID unavailable");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("UUID: {uuid_str}")).monospace().size(11.0).color(COL_MUTED));
-                        });
-                    });
-                    free_space_bar(ui, v);
+                surface_card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Detected Volumes")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
                     ui.add_space(6.0);
-                }
+                    for v in &self.snapshot.volumes {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(v.display_name()).strong().color(COL_TEXT));
+                            if v.is_system {
+                                pill_badge(ui, "OS", COL_PRIMARY, COL_PRIMARY_BG, false);
+                            }
+                            let uuid_str = v.uuid.as_deref().unwrap_or("UUID unavailable");
+                            ui.label(
+                                RichText::new(format!("UUID: {uuid_str}"))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(COL_DIM),
+                            );
+                        });
+                        free_space_bar(ui, v);
+                        ui.add_space(8.0);
+                    }
 
-                ui.separator();
-                ui.add_space(6.0);
-                ui.label(RichText::new("Physical Disks").size(14.5).strong().color(Color32::WHITE));
-                ui.add_space(4.0);
-                for d in &self.snapshot.disks {
-                    ui.label(RichText::new(format!("• {}", d.display_name())).color(COL_TEXT).size(12.5));
-                }
+                    paint_hairline(ui);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Physical Disks")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(4.0);
+                    for d in &self.snapshot.disks {
+                        ui.horizontal(|ui| {
+                            paint_dot(
+                                ui,
+                                if d.is_locked() { COL_WARNING } else { COL_SUCCESS },
+                                3.5,
+                            );
+                            ui.label(RichText::new(d.display_name()).color(COL_TEXT).size(12.0));
+                        });
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                surface_card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("ISO Images & Persistent Bundles Guide")
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "ISO Image (.iso): Download any official Linux ISO and select it in Install Distro > Step 1. WinLux generates a UEFI GRUB loopback entry and registers a one-shot reboot icon on your Desktop.",
+                            )
+                            .size(12.0)
+                            .color(COL_TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Persistent Bundle (.img.zst): Build on Linux with:")
+                                .size(12.0)
+                                .color(COL_TEXT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(COL_BLACK)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("sudo ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 14")
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(COL_PRIMARY),
+                            );
+                        });
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Safety reminder: Disable Windows Fast Startup, turn Secure Boot OFF for stock ISOs/unsigned GRUB, and keep BitLocker decrypted on the drive hosting loop/ISO images.",
+                            )
+                            .size(11.5)
+                            .color(COL_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
             });
-
-            ui.add_space(10.0);
-
-            // Distro Builder & ISO Guide
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("ISO Images & Persistent Bundles Guide").size(14.5).strong().color(Color32::WHITE));
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("• ISO Image (.iso): Download any official Linux ISO and select it in Install Distro → Step 1. WinLux generates a UEFI GRUB loopback entry and registers a one-shot reboot icon on your Desktop.")
-                        .size(12.0)
-                        .color(COL_TEXT),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("• Persistent WinLux Bundle (.img.zst): Build a full persistent loop image on Linux with:")
-                        .size(12.0)
-                        .color(COL_TEXT),
-                );
-                ui.add_space(4.0);
-                egui::Frame::new()
-                    .fill(COL_SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 7))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("sudo ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 14")
-                                .monospace()
-                                .size(11.5)
-                                .color(COL_PRIMARY),
-                        );
-                    });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Safety reminder: Disable Windows Fast Startup, turn Secure Boot OFF for stock ISOs/unsigned GRUB, and keep BitLocker disabled/decrypted on the drive hosting loop images.")
-                        .size(11.5)
-                        .color(COL_MUTED),
-                );
-            });
-        });
     }
 }
 
@@ -1876,14 +2202,33 @@ impl eframe::App for WinLuxApp {
 
         egui::SidePanel::left("winlux_nav")
             .resizable(false)
-            .exact_width(214.0)
-            .frame(egui::Frame::new().fill(COL_SIDEBAR).inner_margin(Margin::same(12)))
+            .exact_width(220.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(COL_BLACK)
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                    .inner_margin(Margin::same(14)),
+            )
             .show(ctx, |ui| self.render_sidebar(ui));
 
+        // Fixed bottom action bar when in the Install Wizard
+        if self.tab == NavTab::Install {
+            egui::TopBottomPanel::bottom("wizard_footer")
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(COL_BLACK))
+                .show(ctx, |ui| self.render_wizard_footer(ui));
+        }
+
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(COL_CANVAS).inner_margin(Margin::same(22)))
+            .frame(
+                egui::Frame::new()
+                    .fill(COL_BLACK)
+                    .inner_margin(Margin::same(22)),
+            )
             .show(ctx, |ui| {
-                if let Some((kind, text)) = self.toast.as_ref().map(|t| (t.kind, t.text.clone())) {
+                if let Some((kind, text)) =
+                    self.toast.as_ref().map(|t| (t.kind, t.text.clone()))
+                {
                     let (fg, bg) = match kind {
                         ToastKind::Info => (COL_PRIMARY, COL_PRIMARY_BG),
                         ToastKind::Success => (COL_SUCCESS, COL_SUCCESS_BG),
@@ -1898,12 +2243,16 @@ impl eframe::App for WinLuxApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(text).color(Color32::WHITE).size(12.5));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("Dismiss").clicked() {
-                                        self.toast = None;
-                                    }
-                                });
+                                paint_dot(ui, fg, 4.0);
+                                ui.label(RichText::new(text).color(Color32::WHITE).size(12.0));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.add(ghost_button("Dismiss")).clicked() {
+                                            self.toast = None;
+                                        }
+                                    },
+                                );
                             });
                         });
                     ui.add_space(10.0);
@@ -1911,37 +2260,157 @@ impl eframe::App for WinLuxApp {
 
                 match self.tab {
                     NavTab::Dashboard => self.render_dashboard(ui),
-                    NavTab::Install => self.render_install_wizard(ui),
+                    NavTab::Install => {
+                        self.render_wizard_header(ui);
+                        egui::ScrollArea::vertical()
+                            .id_salt(match self.step {
+                                WizardStep::SelectDistro => "wiz_step_1",
+                                WizardStep::Configure => "wiz_step_2",
+                                WizardStep::ReviewAndInstall => "wiz_step_3",
+                            })
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.step {
+                                WizardStep::SelectDistro => self.render_step_select(ui),
+                                WizardStep::Configure => self.render_step_configure(ui),
+                                WizardStep::ReviewAndInstall => self.render_step_review(ui),
+                            });
+                    }
                     NavTab::Settings => self.render_settings(ui),
                 }
             });
     }
 }
 
-fn card_frame() -> egui::Frame {
+// ============================================================================
+// AMOLED Micro-Components (100% vector-painted, zero missing Unicode glyphs)
+// ============================================================================
+
+fn surface_card() -> egui::Frame {
     egui::Frame::new()
-        .fill(COL_CARD)
+        .fill(COL_SURFACE)
         .stroke(Stroke::new(1.0_f32, COL_BORDER))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(14))
 }
 
-fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) {
+fn paint_hairline(ui: &mut egui::Ui) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, COL_BORDER);
+}
+
+fn paint_dot(ui: &mut egui::Ui, color: Color32, radius: f32) {
+    let size = Vec2::splat(radius * 2.0 + 2.0);
+    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), radius, color);
+}
+
+fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32, show_dot: bool) {
     egui::Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.55)))
+        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.5)))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(10.0).strong().color(fg));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if show_dot {
+                    paint_dot(ui, fg, 2.8);
+                }
+                ui.label(RichText::new(label).size(10.0).strong().color(fg));
+            });
         });
+}
+
+fn status_pill(ui: &mut egui::Ui, label: &str, ok: bool) {
+    let (fg, bg) = if ok {
+        (COL_SUCCESS, COL_SUCCESS_BG)
+    } else {
+        (COL_MUTED, COL_ELEVATED)
+    };
+    pill_badge(ui, label, fg, bg, true);
 }
 
 fn health_row(ui: &mut egui::Ui, label: &str, val: &str, val_col: Color32) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(COL_MUTED));
+        ui.label(RichText::new(label).size(11.5).color(COL_MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(val).size(11.0).strong().color(val_col));
+            ui.label(RichText::new(val).size(11.5).strong().color(val_col));
+            paint_dot(ui, val_col, 3.0);
+        });
+    });
+}
+
+fn render_stepper(
+    ui: &mut egui::Ui,
+    current: WizardStep,
+    installing: bool,
+    mut on_select: impl FnMut(WizardStep),
+) {
+    let steps = [
+        (WizardStep::SelectDistro, "1", "Distro & Source"),
+        (WizardStep::Configure, "2", "Storage & Options"),
+        (WizardStep::ReviewAndInstall, "3", "Review & Install"),
+    ];
+    let current_idx = match current {
+        WizardStep::SelectDistro => 0,
+        WizardStep::Configure => 1,
+        WizardStep::ReviewAndInstall => 2,
+    };
+
+    surface_card().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            for (idx, (st, num, title)) in steps.iter().enumerate() {
+                let active = idx == current_idx;
+                let done = idx < current_idx;
+                let (fg, bg, border) = if active {
+                    (Color32::WHITE, COL_PRIMARY_BG, COL_PRIMARY)
+                } else if done {
+                    (COL_SUCCESS, COL_SUCCESS_BG, COL_SUCCESS)
+                } else {
+                    (COL_MUTED, COL_ELEVATED, COL_BORDER_STRONG)
+                };
+                let badge = if done { "OK" } else { num };
+                let clicked = ui
+                    .horizontal(|ui| {
+                        let b = egui::Button::new(
+                            RichText::new(badge).size(10.5).strong().color(fg),
+                        )
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0_f32, border))
+                        .corner_radius(CornerRadius::same(13))
+                        .min_size(Vec2::splat(26.0));
+                        let r1 = ui.add(b);
+                        let r2 = ui.add(
+                            egui::Label::new(
+                                RichText::new(*title).size(12.5).strong().color(if active {
+                                    Color32::WHITE
+                                } else if done {
+                                    COL_TEXT
+                                } else {
+                                    COL_MUTED
+                                }),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        r1.clicked() || r2.clicked()
+                    })
+                    .inner;
+                if clicked && !installing {
+                    on_select(*st);
+                }
+
+                if idx < 2 {
+                    let line_col = if done { COL_SUCCESS } else { COL_BORDER_STRONG };
+                    let (lr, _) =
+                        ui.allocate_exact_size(Vec2::new(28.0, 2.0), egui::Sense::hover());
+                    ui.painter().line_segment(
+                        [Pos2::new(lr.left(), lr.center().y), Pos2::new(lr.right(), lr.center().y)],
+                        Stroke::new(1.5_f32, line_col),
+                    );
+                }
+            }
         });
     });
 }
@@ -1953,47 +2422,47 @@ fn how_it_works_step(ui: &mut egui::Ui, num: &str, title: &str, desc: &str) {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.set_min_height(92.0);
             ui.horizontal(|ui| {
-                pill_badge(ui, num, COL_PRIMARY, COL_PRIMARY_BG);
+                pill_badge(ui, num, COL_PRIMARY, COL_PRIMARY_BG, false);
                 ui.label(RichText::new(title).size(13.0).strong().color(Color32::WHITE));
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new(desc).size(11.5).color(COL_MUTED));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(desc).size(11.5).color(COL_MUTED)).wrap());
         });
 }
 
-fn status_badge(ui: &mut egui::Ui, label: &str, ok: bool) {
-    let (fg, bg, mark) = if ok {
-        (COL_SUCCESS, COL_SUCCESS_BG, "✓")
-    } else {
-        (COL_MUTED, COL_ELEVATED, "○")
-    };
-    pill_badge(ui, &format!("{mark} {label}"), fg, bg);
-}
-
-fn alert_banner(ui: &mut egui::Ui, fg: Color32, bg: Color32, text: &str) {
+fn alert_banner(ui: &mut egui::Ui, fg: Color32, bg: Color32, title: &str, text: &str) {
     egui::Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg))
+        .stroke(Stroke::new(1.0_f32, fg.gamma_multiply(0.75)))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
+        .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("⚠ {text}")).size(12.0).color(Color32::WHITE));
+            ui.horizontal(|ui| {
+                let (bar_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 26.0), egui::Sense::hover());
+                ui.painter().rect_filled(bar_r, 1.5, fg);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(title).size(12.0).strong().color(fg));
+                    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(COL_TEXT)).wrap());
+                });
+            });
         });
 }
 
 fn summary_row(ui: &mut egui::Ui, key: &str, val: &str) {
     ui.label(RichText::new(key).size(12.0).color(COL_MUTED));
-    ui.label(RichText::new(val).size(12.0).strong().color(COL_TEXT));
+    ui.add(egui::Label::new(RichText::new(val).size(12.0).strong().color(COL_TEXT)).wrap());
     ui.end_row();
 }
 
-fn checklist_line(ui: &mut egui::Ui, col: Color32, mark: &str, text: &str) {
+fn checklist_line(ui: &mut egui::Ui, col: Color32, text: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(mark).size(12.5).strong().color(col));
-        ui.label(RichText::new(text).size(12.0).color(COL_TEXT));
+        paint_dot(ui, col, 3.8);
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(COL_TEXT)).wrap());
     });
 }
 
@@ -2008,26 +2477,60 @@ fn free_space_bar(ui: &mut egui::Ui, v: &sysprobe::VolumeInfo) {
     };
     ui.add(
         egui::ProgressBar::new(used)
-            .desired_height(14.0)
+            .desired_height(15.0)
             .fill(col)
             .text(
-                RichText::new(format!("{:.1} GiB free of {:.1} GiB", v.free_gib, v.total_gib))
-                    .size(10.5)
-                    .color(Color32::WHITE),
+                RichText::new(format!(
+                    "{:.1} GiB free of {:.1} GiB",
+                    v.free_gib, v.total_gib
+                ))
+                .size(10.5)
+                .color(Color32::WHITE),
             ),
     );
 }
 
+fn primary_button(label: &str, min_size: Vec2) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.5).strong().color(Color32::WHITE))
+        .fill(COL_PRIMARY_BG)
+        .stroke(Stroke::new(1.0_f32, COL_PRIMARY))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(min_size)
+}
+
+fn success_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.0).strong().color(Color32::WHITE))
+        .fill(COL_SUCCESS_BG)
+        .stroke(Stroke::new(1.0_f32, COL_SUCCESS))
+        .corner_radius(CornerRadius::same(7))
+}
+
+fn danger_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.0).strong().color(Color32::WHITE))
+        .fill(COL_DANGER_BG)
+        .stroke(Stroke::new(1.0_f32, COL_DANGER))
+        .corner_radius(CornerRadius::same(7))
+}
+
+fn ghost_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.0).color(COL_TEXT))
+        .fill(COL_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, COL_BORDER_STRONG))
+        .corner_radius(CornerRadius::same(7))
+}
+
 fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = COL_CANVAS;
-    visuals.panel_fill = COL_CANVAS;
+    visuals.window_fill = COL_BLACK;
+    visuals.panel_fill = COL_BLACK;
+    visuals.extreme_bg_color = COL_BLACK;
+    visuals.faint_bg_color = COL_SURFACE;
     visuals.override_text_color = Some(COL_TEXT);
-    visuals.widgets.noninteractive.bg_fill = COL_CARD;
+    visuals.widgets.noninteractive.bg_fill = COL_SURFACE;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, COL_BORDER);
     visuals.widgets.inactive.bg_fill = COL_ELEVATED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_BORDER);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 62, 80);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, COL_BORDER_STRONG);
+    visuals.widgets.hovered.bg_fill = COL_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, COL_PRIMARY);
     visuals.widgets.active.bg_fill = COL_PRIMARY_BG;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, COL_PRIMARY);
@@ -2036,27 +2539,45 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = Vec2::new(10.0, 8.0);
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     ctx.set_style(style);
 }
 
-fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
+fn load_png_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
-    let slice = &buf[..info.buffer_size()];
-    let img = ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], slice);
+    buf.truncate(info.buffer_size());
+    Some((buf, info.width, info.height))
+}
+
+fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
+    let (rgba, w, h) = load_png_rgba(bytes)?;
+    let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
     Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR))
 }
 
+fn load_window_icon() -> Option<IconData> {
+    let (rgba, width, height) = load_png_rgba(winlux_logo_png_bytes())?;
+    Some(IconData {
+        rgba,
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1060.0, 700.0])
+        .with_min_inner_size([880.0, 580.0])
+        .with_title("WinLux - Linux on Windows Launcher");
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 660.0])
-            .with_min_inner_size([820.0, 560.0])
-            .with_title("WinLux — Linux on Windows Launcher"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
