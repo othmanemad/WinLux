@@ -11,7 +11,10 @@ use deploy::{
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, Margin, RichText, Stroke, TextureHandle, Vec2,
 };
-use model::{InstallMode, InstallSourceKind, IsoBootPreset, IsoProbeInfo, WinLuxState};
+use model::{
+    detect_script_interpreter, InstallMode, InstallSourceKind, IsoBootPreset, IsoProbeInfo,
+    PostInstallRunAs, WinLuxState,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -541,6 +544,14 @@ impl WinLuxApp {
                                         None => "Dedicated Disk".to_string(),
                                     };
                                     pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG);
+                                }
+                                if let Some(script_name) = &info.post_install_script {
+                                    pill_badge(
+                                        ui,
+                                        &format!("Script: {script_name}"),
+                                        COL_MUTED,
+                                        COL_ELEVATED,
+                                    );
                                 }
                             });
                             ui.label(
@@ -1327,6 +1338,103 @@ impl WinLuxApp {
                     }
                 }
             });
+
+            ui.add_space(10.0);
+
+            // Post-Install Script card (Optional)
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Post-Install Script (Optional)")
+                        .size(14.5)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.label(
+                    RichText::new("Attach any supported script (.sh, .bash, .py, .pl, .zsh) for installing software, drivers, or tweaks. WinLux automatically converts Windows CRLF endings to Unix LF.")
+                        .size(11.5)
+                        .color(COL_MUTED),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.state.post_install_script_path)
+                            .desired_width((ui.available_width() - 210.0).max(240.0))
+                            .hint_text("e.g. C:\\Scripts\\my-setup.sh"),
+                    );
+                    #[cfg(windows)]
+                    if ui.button("Browse Script...").clicked() {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .add_filter("Supported Scripts", &["sh", "bash", "py", "pl", "zsh"])
+                            .pick_file()
+                        {
+                            self.state.post_install_script_path = file.to_string_lossy().to_string();
+                        }
+                    }
+                    if !self.state.post_install_script_path.is_empty() && ui.button("Clear").clicked() {
+                        self.state.post_install_script_path.clear();
+                    }
+                });
+
+                let sp = self.state.post_install_script_path.trim().to_string();
+                if !sp.is_empty() {
+                    let path_buf = PathBuf::from(&sp);
+                    let exists = path_buf.is_file();
+                    let interp = detect_script_interpreter(&sp);
+                    let fname = path_buf
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| sp.clone());
+                    let size_kib = std::fs::metadata(&path_buf)
+                        .map(|m| m.len() as f64 / 1024.0)
+                        .unwrap_or(0.0);
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if exists {
+                            pill_badge(ui, &format!("✓ {fname} ({size_kib:.1} KiB)"), COL_SUCCESS, COL_SUCCESS_BG);
+                        } else {
+                            pill_badge(ui, "✕ File not found", COL_DANGER, COL_DANGER_BG);
+                        }
+                        if let Some(i) = interp {
+                            pill_badge(ui, &format!("Interpreter: {i}"), COL_PRIMARY, COL_PRIMARY_BG);
+                        } else {
+                            pill_badge(ui, "✕ Unsupported extension", COL_DANGER, COL_DANGER_BG);
+                        }
+                        pill_badge(ui, "✓ Auto LF-normalized", COL_SUCCESS, COL_SUCCESS_BG);
+                    });
+
+                    ui.add_space(6.0);
+                    match self.state.source_kind {
+                        InstallSourceKind::Bundle => {
+                            ui.checkbox(
+                                &mut self.state.post_install_auto_run,
+                                "Auto-run on first boot (also adds a Desktop shortcut to re-run anytime)",
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Run as:").size(12.0).color(COL_MUTED));
+                                ui.radio_value(
+                                    &mut self.state.post_install_run_as,
+                                    PostInstallRunAs::User,
+                                    "Normal User — opens terminal on first login (Recommended)",
+                                );
+                                ui.radio_value(
+                                    &mut self.state.post_install_run_as,
+                                    PostInstallRunAs::Root,
+                                    "Root — unattended service after network-online",
+                                );
+                            });
+                        }
+                        InstallSourceKind::Iso => {
+                            ui.label(
+                                RichText::new("Note: Stock Live ISOs cannot auto-execute custom scripts before boot. WinLux stages this script (LF-normalized) in WinLux\\<id>\\post-install\\ so you can run it right after booting.")
+                                    .size(11.5)
+                                    .color(COL_MUTED),
+                            );
+                        }
+                    }
+                }
+            });
         });
 
         ui.add_space(10.0);
@@ -1353,6 +1461,8 @@ impl WinLuxApp {
         let errs = self.state.validate();
         let source_ok = self.source_is_ready();
         let confirm_ok = self.state.dedicated_confirmation_ok();
+        let script_trimmed = self.state.post_install_script_path.trim().to_string();
+        let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
 
         // 2-column summary table
         card_frame().show(ui, |ui| {
@@ -1412,6 +1522,32 @@ impl WinLuxApp {
                             "No"
                         },
                     );
+                    let pi_summary = if script_trimmed.is_empty() {
+                        "None".to_string()
+                    } else {
+                        let fname = PathBuf::from(&script_trimmed)
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| script_trimmed.clone());
+                        let interp = detect_script_interpreter(&script_trimmed).unwrap_or("unsupported");
+                        match self.state.source_kind {
+                            InstallSourceKind::Bundle => {
+                                let mode = if self.state.post_install_auto_run {
+                                    "auto-run"
+                                } else {
+                                    "manual"
+                                };
+                                format!(
+                                    "{fname} ({interp}, {}, {mode})",
+                                    self.state.post_install_run_as.label()
+                                )
+                            }
+                            InstallSourceKind::Iso => {
+                                format!("{fname} ({interp}, staged in post-install\\)")
+                            }
+                        }
+                    };
+                    summary_row(ui, "Post-Install Script", &pi_summary);
                 });
         });
 
@@ -1464,6 +1600,21 @@ impl WinLuxApp {
                     }
                 });
             }
+            if !script_exists {
+                checklist_line(
+                    ui,
+                    COL_DANGER,
+                    "✕",
+                    "Post-install script file not found. Update or clear it in Step 2.",
+                );
+            } else if !script_trimmed.is_empty() && detect_script_interpreter(&script_trimmed).is_some() {
+                checklist_line(
+                    ui,
+                    COL_SUCCESS,
+                    "✓",
+                    "Post-install script ready (will be normalized to Unix LF).",
+                );
+            }
             if self.snapshot.fast_startup_enabled == Some(true) {
                 checklist_line(
                     ui,
@@ -1491,7 +1642,8 @@ impl WinLuxApp {
         ui.add_space(10.0);
 
         // Action bar
-        let can_install = !self.installing && errs.is_empty() && source_ok && confirm_ok;
+        let can_install =
+            !self.installing && errs.is_empty() && source_ok && confirm_ok && script_exists;
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.installing, egui::Button::new("← Back")).clicked() {
                 self.step = WizardStep::Configure;

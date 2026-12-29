@@ -1,7 +1,7 @@
 use crate::catalog::DistroEntry;
 use crate::model::{
-    generate_grub_cfg, generate_iso_grub_cfg, InstallMode, InstallSourceKind, InstalledDistro,
-    IsoProbeInfo, WinLuxState,
+    detect_script_interpreter, generate_grub_cfg, generate_iso_grub_cfg, InstallMode,
+    InstallSourceKind, InstalledDistro, IsoProbeInfo, WinLuxState,
 };
 use crate::sysprobe::BundleArtifacts;
 #[cfg(windows)]
@@ -171,6 +171,51 @@ fn copy_file_with_progress(src: &Path, dst: &Path, tx: &Sender<DeployEvent>) -> 
     Ok(copied)
 }
 
+fn stage_post_install_script(
+    src_path: &Path,
+    dst_base_dir: &Path,
+    tx: &Sender<DeployEvent>,
+) -> Result<String> {
+    if !src_path.is_file() {
+        anyhow::bail!("Post-install script not found: {}", src_path.display());
+    }
+    let src_str = src_path.to_string_lossy();
+    let interp = detect_script_interpreter(&src_str)
+        .context("Unsupported post-install script extension (use .sh, .bash, .py, .pl, .zsh)")?;
+    let filename = src_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .context("Post-install script has no filename")?;
+
+    let raw = fs::read(src_path).with_context(|| format!("read {}", src_path.display()))?;
+    let normalized: Vec<u8> = raw.into_iter().filter(|&b| b != b'\r').collect();
+
+    let stage_dir = dst_base_dir.join("post-install");
+    fs::create_dir_all(&stage_dir)
+        .with_context(|| format!("create {}", stage_dir.display()))?;
+    let dst = stage_dir.join(&filename);
+    fs::write(&dst, &normalized).with_context(|| format!("write {}", dst.display()))?;
+
+    let readme = format!(
+        "WinLux Post-Install Script\n\
+         ==========================\n\
+         Script      : {filename}\n\
+         Interpreter : {interp}\n\
+         Line Endings: Normalized to Unix LF (\\n)\n\
+         \n\
+         To run manually inside Linux:\n\
+           chmod +x {filename}\n\
+           {interp} ./{filename}\n"
+    );
+    fs::write(stage_dir.join("README.txt"), readme)?;
+
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Staged post-install script (LF-normalized): {}",
+        dst.display()
+    )));
+    Ok(filename)
+}
+
 pub fn deploy_distro(
     state: WinLuxState,
     entry: DistroEntry,
@@ -230,6 +275,17 @@ fn deploy_iso_inner(
     let cfg_json = serde_json::to_string_pretty(&state.to_install_config())?;
     fs::write(install_dir.join("install.json"), cfg_json)?;
 
+    // 2b. Stage optional post-install script (LF-normalized)
+    let mut staged_script_name: Option<String> = None;
+    let raw_script = state.post_install_script_path.trim();
+    if !raw_script.is_empty() {
+        staged_script_name = Some(stage_post_install_script(
+            Path::new(raw_script),
+            &install_dir,
+            tx,
+        )?);
+    }
+
     let efi_dir_name = state.efi_dir_name();
     let launcher_cmd = install_dir.join(format!("Launch {}.cmd", state.distro_name));
 
@@ -250,6 +306,9 @@ fn deploy_iso_inner(
 
                 let data_dir = PathBuf::from(format!("{data_letter}:\\WinLux\\{}", state.distro_id));
                 fs::create_dir_all(&data_dir)?;
+                if !raw_script.is_empty() {
+                    let _ = stage_post_install_script(Path::new(raw_script), &data_dir, tx)?;
+                }
                 let dst_iso = data_dir.join(format!("{}.iso", state.distro_id));
                 let _ = tx.send(DeployEvent::Log(format!(
                     "Copying ISO to dedicated Disk {disk_num}: {}",
@@ -429,6 +488,7 @@ fn deploy_iso_inner(
         icon_path: ico_dst.to_string_lossy().to_string(),
         launcher_cmd: launcher_cmd.to_string_lossy().to_string(),
         desktop_shortcut,
+        post_install_script: staged_script_name,
         secure_boot: false,
         installed_at: format_timestamp(),
     };
@@ -491,6 +551,17 @@ fn deploy_inner(
     // 2. Write install.json
     let cfg_json = serde_json::to_string_pretty(&state.to_install_config())?;
     fs::write(install_dir.join("install.json"), cfg_json)?;
+
+    // 2b. Stage optional post-install script (LF-normalized)
+    let mut staged_script_name: Option<String> = None;
+    let raw_script = state.post_install_script_path.trim();
+    if !raw_script.is_empty() {
+        staged_script_name = Some(stage_post_install_script(
+            Path::new(raw_script),
+            &install_dir,
+            tx,
+        )?);
+    }
 
     let efi_dir_name = state.efi_dir_name();
     let launcher_cmd = install_dir.join(format!("Launch {}.cmd", state.distro_name));
@@ -655,6 +726,7 @@ fn deploy_inner(
         icon_path: ico_dst.to_string_lossy().to_string(),
         launcher_cmd: launcher_cmd.to_string_lossy().to_string(),
         desktop_shortcut,
+        post_install_script: staged_script_name,
         secure_boot: state.secure_boot,
         installed_at: format_timestamp(),
     };

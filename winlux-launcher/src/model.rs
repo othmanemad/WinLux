@@ -116,6 +116,48 @@ impl IsoProbeInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PostInstallRunAs {
+    #[default]
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "root")]
+    Root,
+}
+
+impl PostInstallRunAs {
+    pub fn label(self) -> &'static str {
+        match self {
+            PostInstallRunAs::User => "Normal User (Recommended)",
+            PostInstallRunAs::Root => "Root (Unattended Service)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostInstallSection {
+    pub filename: String,
+    pub relative_path: String,
+    pub interpreter: String,
+    pub run_as: PostInstallRunAs,
+    pub auto_run: bool,
+}
+
+pub fn detect_script_interpreter(path: &str) -> Option<&'static str> {
+    let lower = path.trim().to_ascii_lowercase();
+    if lower.ends_with(".sh") || lower.ends_with(".bash") {
+        Some("bash")
+    } else if lower.ends_with(".py") {
+        Some("python3")
+    } else if lower.ends_with(".pl") {
+        Some("perl")
+    } else if lower.ends_with(".zsh") {
+        Some("zsh")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WinLuxInstallConfig {
     pub version: u32,
@@ -126,6 +168,8 @@ pub struct WinLuxInstallConfig {
     pub install: InstallSection,
     pub linux: LinuxSection,
     pub desktop_shortcut: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_install: Option<PostInstallSection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +237,8 @@ pub struct InstalledDistro {
     pub icon_path: String,
     pub launcher_cmd: String,
     pub desktop_shortcut: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_install_script: Option<String>,
     pub secure_boot: bool,
     pub installed_at: String,
 }
@@ -208,6 +254,9 @@ pub struct WinLuxState {
     pub selected_disk_number: Option<u32>,
     pub dedicated_wipe_ack: bool,
     pub dedicated_confirm_text: String,
+    pub post_install_script_path: String,
+    pub post_install_run_as: PostInstallRunAs,
+    pub post_install_auto_run: bool,
     pub mode: InstallMode,
     pub target_drive: String,
     pub install_folder: String,
@@ -237,6 +286,9 @@ impl WinLuxState {
             selected_disk_number: None,
             dedicated_wipe_ack: false,
             dedicated_confirm_text: String::new(),
+            post_install_script_path: String::new(),
+            post_install_run_as: PostInstallRunAs::User,
+            post_install_auto_run: true,
             mode: InstallMode::LoopNtfs,
             target_drive: "C".to_string(),
             install_folder: format!("C:\\WinLux\\{safe_id}"),
@@ -316,6 +368,13 @@ impl WinLuxState {
         if self.mode == InstallMode::DedicatedDrive && self.selected_disk_number.is_none() {
             errs.push("Select a non-Windows physical disk in Step 2.".to_string());
         }
+        let script = self.post_install_script_path.trim();
+        if !script.is_empty() && detect_script_interpreter(script).is_none() {
+            errs.push(
+                "Post-install script must be a supported type (.sh, .bash, .py, .pl, .zsh)."
+                    .to_string(),
+            );
+        }
 
         match self.source_kind {
             InstallSourceKind::Iso => {
@@ -373,6 +432,27 @@ impl WinLuxState {
             ),
         };
 
+        let post_install = {
+            let p = self.post_install_script_path.trim();
+            if p.is_empty() {
+                None
+            } else {
+                detect_script_interpreter(p).map(|interp| {
+                    let filename = PathBuf::from(p)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "post-install.sh".to_string());
+                    PostInstallSection {
+                        relative_path: format!("post-install/{filename}"),
+                        filename,
+                        interpreter: interp.to_string(),
+                        run_as: self.post_install_run_as,
+                        auto_run: self.post_install_auto_run,
+                    }
+                })
+            }
+        };
+
         WinLuxInstallConfig {
             version: 2,
             distro_id: self.distro_id.clone(),
@@ -401,6 +481,7 @@ impl WinLuxState {
                 autologin: self.autologin,
             },
             desktop_shortcut: self.add_desktop_icon,
+            post_install,
         }
     }
 }
@@ -790,6 +871,48 @@ mod tests {
         assert_eq!(info.source_kind, InstallSourceKind::Bundle);
         assert_eq!(info.iso_path, None);
         assert_eq!(info.dedicated_disk_number, None);
+        assert_eq!(info.post_install_script, None);
+    }
+
+    #[test]
+    fn post_install_script_detection_and_validation() {
+        assert_eq!(detect_script_interpreter("setup.sh"), Some("bash"));
+        assert_eq!(detect_script_interpreter("C:\\dir\\SETUP.BASH"), Some("bash"));
+        assert_eq!(detect_script_interpreter("apps.py"), Some("python3"));
+        assert_eq!(detect_script_interpreter("tweaks.pl"), Some("perl"));
+        assert_eq!(detect_script_interpreter("init.zsh"), Some("zsh"));
+        assert_eq!(detect_script_interpreter("installer.exe"), None);
+        assert_eq!(detect_script_interpreter("script.bat"), None);
+
+        let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
+        s.iso_source_path = "C:\\Downloads\\ubuntu.iso".to_string();
+        s.post_install_script_path = "C:\\Scripts\\bad.bat".to_string();
+        assert!(s
+            .validate()
+            .iter()
+            .any(|e| e.contains(".sh, .bash, .py, .pl, .zsh")));
+
+        s.post_install_script_path = "C:\\Scripts\\setup.sh".to_string();
+        assert!(s.validate().is_empty());
+    }
+
+    #[test]
+    fn install_config_serializes_post_install_section() {
+        let mut s = WinLuxState::for_distro("arch", "Arch Linux", "winlux-arch", 24);
+        s.source_kind = InstallSourceKind::Bundle;
+        s.post_install_script_path = "C:\\Scripts\\my-setup.py".to_string();
+        s.post_install_run_as = PostInstallRunAs::Root;
+        s.post_install_auto_run = true;
+        let cfg = s.to_install_config();
+        let pi = cfg.post_install.as_ref().expect("post_install should be Some");
+        assert_eq!(pi.filename, "my-setup.py");
+        assert_eq!(pi.relative_path, "post-install/my-setup.py");
+        assert_eq!(pi.interpreter, "python3");
+        assert_eq!(pi.run_as, PostInstallRunAs::Root);
+        assert!(pi.auto_run);
+        let json = serde_json::to_string_pretty(&cfg).unwrap();
+        assert!(json.contains("\"post_install\""));
+        assert!(json.contains("\"run_as\": \"root\""));
     }
 
     #[test]
