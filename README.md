@@ -94,7 +94,8 @@ cd distro-builder/arch-cachyos
 ## Safety Notes
 
 - Disable **Windows Fast Startup** (`Control Panel → Power Options`) before mounting NTFS read-write from Linux.
-- Avoid enabling BitLocker on the drive hosting loop images (or disable it first).
+- Turn **Secure Boot** OFF! (This ensures nothing goes wrong!)
+- Avoid enabling BitLocker on the drive hosting loop images (or disable it first). Make sure the drive is fully decrypted before booting the installed OS! 
 - WinLux never alters your Windows boot manager default — it always appends entries with `/addlast` and uses one-shot `bootsequence` for launches.
 
 ## License
