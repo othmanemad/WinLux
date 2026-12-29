@@ -1,0 +1,110 @@
+name: Build Latest WinLux
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-latest:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: winlux-launcher
+
+      - name: Locate Windows SDK rc.exe & build release
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter rc.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\rc\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($rc) {
+            $env:PATH = "$($rc.DirectoryName);$env:PATH"
+            Write-Host "Using rc.exe from $($rc.DirectoryName)"
+          }
+          Set-Location winlux-launcher
+          $env:__COMPAT_LAYER = 'RunAsInvoker'
+          cargo test
+          $t = $LASTEXITCODE
+          Remove-Item Env:\__COMPAT_LAYER -ErrorAction SilentlyContinue
+          if ($t -ne 0) { exit $t }
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package rolling latest-main assets
+        shell: pwsh
+        run: |
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          New-Item -ItemType Directory -Force -Path "dist/pkg" | Out-Null
+          Copy-Item "winlux-launcher/target/release/WinLux.exe" "dist/WinLux.exe"
+          Copy-Item "winlux-launcher/target/release/WinLux.exe" "dist/pkg/WinLux.exe"
+          Copy-Item "README.md" "dist/pkg/README.md"
+          Copy-Item "LICENSE" "dist/pkg/LICENSE"
+          Compress-Archive -Path "dist/pkg/*" -DestinationPath "dist/WinLux-latest-win64.zip" -Force
+
+          $exeHash = (Get-FileHash -Algorithm SHA256 "dist/WinLux.exe").Hash.ToLower()
+          $zipHash = (Get-FileHash -Algorithm SHA256 "dist/WinLux-latest-win64.zip").Hash.ToLower()
+          "$exeHash  WinLux.exe`n$zipHash  WinLux-latest-win64.zip`n" |
+            Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -NoNewline
+
+          @{
+            commit = $short
+            full_commit = "${{ github.sha }}"
+            built_at = $builtAt
+          } | ConvertTo-Json | Set-Content -Path "dist/BUILD_INFO.json" -Encoding UTF8
+
+          @"
+          ## WinLux Rolling Build (``latest-main``)
+
+          Automatically built from commit ``$short`` (``${{ github.sha }}``) on ``$builtAt``.
+
+          Use the **Update WinLux** button at the bottom-left of WinLux to pull this build with SHA-256 verification.
+
+          - ``WinLux.exe`` — SHA-256: ``$exeHash``
+          - ``WinLux-latest-win64.zip`` — SHA-256: ``$zipHash``
+          "@ | Set-Content -Path "dist/NOTES.md" -Encoding UTF8
+
+      - name: Update rolling latest-main GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "latest-main"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa $tag -m "Rolling build from ${{ github.sha }}"
+          git push origin $tag --force
+
+          gh release view $tag -R "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag -R "${{ github.repository }}" `
+              --title "WinLux Latest (main @ $("${{ github.sha }}".Substring(0, 7)))" `
+              --prerelease `
+              --notes-file "dist/NOTES.md"
+          } else {
+            gh release create $tag -R "${{ github.repository }}" `
+              --title "WinLux Latest (main @ $("${{ github.sha }}".Substring(0, 7)))" `
+              --prerelease `
+              --notes-file "dist/NOTES.md"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          gh release upload $tag -R "${{ github.repository }}" --clobber `
+            "dist/WinLux.exe" `
+            "dist/WinLux-latest-win64.zip" `
+            "dist/SHA256SUMS.txt" `
+            "dist/BUILD_INFO.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -6,6 +6,23 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=../assets/icons/winlux.ico");
     println!("cargo:rerun-if-changed=../catalog/distros.json");
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+
+    let git_sha = env::var("GITHUB_SHA")
+        .ok()
+        .map(|s| s.chars().take(7).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            Command::new("git")
+                .args(["rev-parse", "--short=7", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "dev".to_string());
+    println!("cargo:rustc-env=WINLUX_GIT_SHA={git_sha}");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

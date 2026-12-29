@@ -2,6 +2,7 @@ mod catalog;
 mod deploy;
 mod model;
 mod sysprobe;
+mod updater;
 
 use catalog::{load_catalog, winlux_logo_png_bytes, DistroEntry};
 use deploy::{
@@ -23,8 +24,10 @@ use sysprobe::{
     disable_fast_startup, probe_bundle_dir, probe_iso_file, probe_system, BundleArtifacts,
     SystemSnapshot,
 };
+use updater::UpdateEvent;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const APP_GIT_SHA: &str = env!("WINLUX_GIT_SHA");
 
 // AMOLED True-Black Palette (pure #000000 base for OLED pixel-off contrast)
 const COL_BLACK: Color32 = Color32::from_rgb(0, 0, 0); // #000000
@@ -104,6 +107,9 @@ struct WinLuxApp {
     toast: Option<ToastMsg>,
     confirm_launch_idx: Option<usize>,
     uninstall_confirm: Option<(usize, UninstallStage)>,
+    update_rx: Option<Receiver<UpdateEvent>>,
+    updating: bool,
+    update_status: String,
 }
 
 impl WinLuxApp {
@@ -184,6 +190,9 @@ impl WinLuxApp {
             toast: None,
             confirm_launch_idx: None,
             uninstall_confirm: None,
+            update_rx: None,
+            updating: false,
+            update_status: String::new(),
         }
     }
 
@@ -383,6 +392,53 @@ impl WinLuxApp {
         }
     }
 
+    fn trigger_manual_update(&mut self) {
+        if self.updating {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.updating = true;
+        self.update_status = "Checking latest build...".to_string();
+        updater::start_manual_update(tx);
+    }
+
+    fn poll_update(&mut self) {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.update_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        let mut done = false;
+        for ev in events {
+            match ev {
+                UpdateEvent::Status(msg) => {
+                    self.update_status = msg;
+                }
+                UpdateEvent::UpToDate(msg) => {
+                    self.update_status = "Up to date".to_string();
+                    self.set_toast(ToastKind::Success, msg);
+                    self.updating = false;
+                    done = true;
+                }
+                UpdateEvent::Relaunching(msg) => {
+                    self.update_status = msg.clone();
+                    self.set_toast(ToastKind::Success, msg);
+                }
+                UpdateEvent::Failed(msg) => {
+                    self.update_status = "Update failed".to_string();
+                    self.set_toast(ToastKind::Error, format!("Update failed: {msg}"));
+                    self.updating = false;
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.update_rx = None;
+        }
+    }
+
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
         // Top Brand Block
         ui.add_space(6.0);
@@ -473,9 +529,53 @@ impl WinLuxApp {
             ui.add_space(4.0);
         }
 
-        // Bottom System Health Card — anchored at bottom, strictly TOP-DOWN inside!
+        // Bottom Update button + System Health Card — anchored at bottom-left, always visible!
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.add_space(2.0);
+            let ver_line = if !self.update_status.is_empty() {
+                self.update_status.clone()
+            } else {
+                format!("v{APP_VERSION} • {APP_GIT_SHA}")
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(ver_line)
+                        .size(10.5)
+                        .color(if self.updating { COL_PRIMARY } else { COL_DIM }),
+                )
+                .wrap(),
+            );
             ui.add_space(4.0);
+            let update_label = if self.updating {
+                "Updating..."
+            } else {
+                "Update WinLux"
+            };
+            let update_btn = egui::Button::new(
+                RichText::new(update_label)
+                    .size(12.0)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(if self.updating {
+                COL_ELEVATED
+            } else {
+                COL_PRIMARY_BG
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if self.updating {
+                    COL_BORDER_STRONG
+                } else {
+                    COL_PRIMARY
+                },
+            ))
+            .corner_radius(CornerRadius::same(7))
+            .min_size(Vec2::new(ui.available_width(), 30.0));
+            if ui.add_enabled(!self.updating, update_btn).clicked() {
+                self.trigger_manual_update();
+            }
+            ui.add_space(8.0);
             egui::Frame::new()
                 .fill(COL_SURFACE)
                 .stroke(Stroke::new(1.0_f32, COL_BORDER))
@@ -2765,7 +2865,8 @@ impl WinLuxApp {
 impl eframe::App for WinLuxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_deploy();
-        if self.installing {
+        self.poll_update();
+        if self.installing || self.updating {
             ctx.request_repaint();
         }
 
@@ -3146,6 +3247,7 @@ fn load_window_icon() -> Option<IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1060.0, 700.0])
         .with_min_inner_size([880.0, 580.0])
