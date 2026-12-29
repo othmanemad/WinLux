@@ -20,6 +20,110 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ---
 
+## Quick Start — Step-by-Step Guide (For Everyone)
+
+> **New to Linux or dual-booting?** Follow the steps below carefully — in **Loop Image** mode, WinLux does **not** repartition or erase your Windows drive, and Windows always stays your default OS.
+
+### Before You Start (Checklist)
+
+1. **Download WinLux:** Grab **`WinLux.exe`** (or **`WinLux-vX.Y.Z-win64.zip`**) from the [latest GitHub Release](https://github.com/pittyright-sudo/WinLux/releases/latest).
+   - *Optional integrity check (PowerShell):* compare `Get-FileHash -Algorithm SHA256 .\WinLux.exe` against `SHA256SUMS.txt` from the same release.
+2. **Download a Linux image:**
+   - **Easiest (most common):** Download an official **`.iso`** file from your distro's website (Ubuntu, Linux Mint, Fedora, CachyOS, Arch Linux, Debian).
+   - **Persistent loop image (power users):** Prepare or build a WinLux **`.img.zst` bundle** (`rootfs.img.zst`, `winlux-manifest.json`, `winlux-grubx64.efi`).
+3. **Disable Windows Fast Startup:**
+   - Either open WinLux → **Settings & Tools** → **Disable Fast Startup (`powercfg /h off`)**, **or** turn it off in **Control Panel → Power Options → Choose what the power buttons do**.
+   - *Why?* Fast Startup leaves your Windows NTFS drive in a hibernated state that Linux refuses to mount read-write cleanly.
+4. **Turn Secure Boot OFF in your PC's UEFI/BIOS** *(required for stock `.iso` images and unsigned GRUB loaders)*.
+5. **Check BitLocker:** Make sure the drive where you plan to store the Linux image is **decrypted / BitLocker disabled**.
+
+### Step 1 — Open WinLux & Choose a Distro + Source
+
+1. Double-click **`WinLux.exe`** and accept the **Administrator (UAC)** prompt *(elevation is required to register the UEFI boot entry and mount the EFI System Partition)*.
+2. Click **Install Distro** (or **+ Install Distro**).
+3. Use the search bar or family pills (**All**, **Arch**, **Debian**, **Fedora**, **Custom**) and click the card matching your distro.
+4. Under **Installation Source**:
+   - **ISO Image (`.iso`) — Most Common:** Click **Browse .iso...** and pick your downloaded `.iso`. WinLux automatically inspects it and detects its volume label, kernel/initrd, and boot preset.
+   - **WinLux Bundle (`.img.zst`):** Click **Browse Folder...** and select the folder containing `rootfs.img.zst`, `winlux-manifest.json`, and `winlux-grubx64.efi`.
+5. Wait until the source badges turn green (**`✓ Source ready to configure`**), then click **Next: Storage & Options →**.
+
+### Step 2 — Pick Where to Install & Options
+
+1. Choose an **Install Mode**:
+   - **Loop Image on Any Drive (Recommended — Keep Existing Data):** Select `C:\`, a secondary internal drive (`D:\`), or a USB drive (`[USB]`). All existing files stay untouched.
+     - *ISO mode:* Keep **Copy .iso into the WinLux folder** checked so moving/deleting your Downloads copy later won't break booting.
+     - *Bundle mode:* Pick your **Disk Size (GiB)** and **Root Filesystem** (`ext4` is easiest to resize; `btrfs` supports snapshots/zstd).
+   - **Dedicated Whole Drive (Erase Non-Windows Disk):** Select a spare secondary SSD/HDD or USB drive *(your Windows OS/boot drive and any read-only drives are locked so they cannot be picked)*. To unlock installing, check the acknowledgment box and type **`ERASE DISK N`** (matching the selected disk number).
+2. *(Bundle mode only)* Fill in your **Username** (lowercase, no spaces), **Hostname**, **Timezone**, and **Keymap**.
+   - *(ISO mode boots into the distro's own live session/installer, so Linux account setup is skipped.)*
+3. Leave **Add distro icon shortcut to Windows Desktop** checked.
+4. *(Optional)* Under **Post-Install Script (Optional)**, click **Browse Script...** to attach any **`.sh`**, **`.bash`**, **`.py`**, **`.pl`**, or **`.zsh`** file (for installing apps, drivers, or tweaks). WinLux automatically converts Windows line endings (`CRLF`) to Unix (`LF`).
+   - *Bundle mode:* Choose **Auto-run on first boot** and whether to run as **Normal User** *(opens a terminal on first login — recommended)* or **Root** *(unattended background service after network is online)*.
+   - *ISO mode:* The script is staged in `WinLux\<id>\post-install\` (along with a `README.txt`) so you can run it right after booting.
+5. Click **Next: Review & Install →**.
+
+### Step 3 — Review & Install
+
+1. Check the **Installation Summary** and **Pre-flight Checklist**.
+2. Fix any red **`✕`** items (if shown) and review any amber **`⚠`** reminders (Fast Startup / Secure Boot).
+3. Click **Install \<Distro Name\>** and wait for the progress bar and log console to reach `100%`.
+   - *(Tip: Experienced users can click **Export Dry-Run JSON** first to inspect the exact `install.json` before making changes.)*
+
+### Step 4 — Boot Into Linux & Return to Windows
+
+- **Boot Linux:** Double-click **`Launch <Distro Name>`** on your **Windows Desktop** *(or open WinLux → **Installed Distros** → **Launch → Confirm Reboot?**)*. Your PC performs a **one-shot UEFI reboot** straight into Linux.
+- **Return to Windows:** Simply **reboot normally** inside Linux. Because WinLux registers every distro with `/addlast` and uses `bootsequence` for launches, Windows always remains your default OS.
+
+### Step 5 — Uninstalling Cleanly
+
+1. Open WinLux → **Installed Distros**.
+2. Click **Uninstall** → **Confirm Delete?** on the distro card.
+3. WinLux cleanly removes the UEFI boot entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and `WinLux\<id>\` metadata folder without touching Windows *(for **Dedicated Whole Drive** installs, WinLux intentionally leaves the physical disk untouched rather than wiping it unexpectedly)*.
+
+---
+
+## Advanced & Power-User Workflows
+
+### ISO Boot Presets & Custom NTFS GRUB EFI
+
+In Step 1–2, WinLux auto-detects and generates UUID-anchored GRUB `loopback` entries for:
+- **`loopback.cfg` (Standard)** — preferred when `/boot/grub/loopback.cfg` exists inside the ISO.
+- **Ubuntu / Mint (Casper)** — `boot=casper iso-scan/filename=$iso_path`.
+- **Arch / CachyOS (`archiso`)** — `img_dev=/dev/disk/by-uuid/<UUID> img_loop=$iso_path`.
+- **Fedora (Dracut Live)** — `iso-scan/filename=$iso_path root=live:CDLABEL=<LABEL> rd.live.image`.
+- **Debian Live** — `boot=live findiso=$iso_path components`.
+
+You can manually override the detected preset in Step 2. If a stock ISO's built-in EFI loader lacks `ntfs` or `loopback` modules, expand **Optional: Custom NTFS GRUB EFI** in Step 1 and point it to a standalone NTFS-capable `winlux-grubx64.efi` (or place one beside `WinLux.exe` for automatic discovery).
+
+### Persistent Loop & Dedicated-Drive `.img.zst` Bundles
+
+- **Loop Image Mode:** Extracts `rootfs.img.zst` to `<Drive>:\WinLux\<id>\<id>.img` and expands it to your chosen size. On first boot, `winlux-firstboot.py` grows the `ext4`/`btrfs` filesystem online to fill the image.
+- **Dedicated Whole-Drive Mode:** Partitions the selected non-Windows disk as **GPT**:
+  - **Partition 1:** `512 MiB` FAT32 ESP (`\EFI\BOOT\BOOTX64.EFI` + `\EFI\WinLux-<id>\` — independently bootable from UEFI boot menu).
+  - **Partition 2:** NTFS data partition holding the `.iso` (in ISO mode), **or** raw Linux root partition written directly to `\\.\PhysicalDriveN` in 4 MiB sector-aligned chunks (in Bundle mode).
+- **Pre-Install Audit:** Use **Export Dry-Run JSON** on Step 3 to inspect the exact `winlux-<id>-dryrun.json` (`install.json` schema v2) before writing anything to disk.
+
+### Post-Install Script Execution Details
+
+- **Normalization & Staging:** Scripts are stripped of `\r` bytes and staged at `<InstallDir>\post-install\<filename>` (plus on the dedicated data partition in Dedicated Whole-Drive ISO mode) alongside `README.txt`.
+- **Bundle First-Boot Runner (`distro-builder/common/winlux-firstboot.py`):**
+  - Installs the script at `/usr/local/share/winlux/post-install/<filename>` (`0755`) and a wrapper at `/usr/local/bin/winlux-run-postinstall` (supports `--once`).
+  - Always creates **`~/Desktop/Run-Post-Install.desktop`** so you can re-run the script manually anytime.
+  - **Normal User mode (`run_as: "user"`):** Creates `/etc/xdg/autostart/winlux-postinstall.desktop` (launches `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, or `xterm` once on first login; log: `~/.local/state/winlux/postinstall.log`).
+  - **Root mode (`run_as: "root"`):** Enables `winlux-postinstall.service` (`After=network-online.target`, guarded by `/var/lib/winlux/postinstall-done`; log: `/var/log/winlux-postinstall.log`).
+
+### Quick Troubleshooting
+
+| Issue | Likely Cause | Fix |
+| :--- | :--- | :--- |
+| Boot blocked / "Invalid signature" on startup | Secure Boot is still enabled | Enter UEFI/BIOS and set **Secure Boot → Disabled** (or use a signed MOK bundle) |
+| Linux mounts Windows drive read-only / refuses | Windows Fast Startup left NTFS dirty | Boot Windows → WinLux **Settings & Tools → Disable Fast Startup** (or `powercfg /h off`) and run `chkdsk C:` |
+| Stock `.iso` drops to `grub>` or can't see NTFS | Built-in ISO EFI loader lacks `ntfs`/`loopback` modules | Supply a standalone NTFS-capable `winlux-grubx64.efi` in Step 1 (**Optional: Custom NTFS GRUB EFI**) |
+| Desktop icon missing or broken | OneDrive moved Desktop or shortcut deleted | Open WinLux → **Installed Distros** → click **Desktop Icon** to recreate it |
+| Want to verify download integrity | Best practice before running elevated binary | Run `Get-FileHash -Algorithm SHA256 .\WinLux.exe` in PowerShell and compare to `SHA256SUMS.txt` |
+
+---
+
 ## Layout
 
 ```text
