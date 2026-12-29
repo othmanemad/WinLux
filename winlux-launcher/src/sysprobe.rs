@@ -11,6 +11,7 @@ pub struct VolumeInfo {
     pub free_gib: f64,
     pub uuid: Option<String>,
     pub is_system: bool,
+    pub is_removable: bool,
 }
 
 impl VolumeInfo {
@@ -20,9 +21,10 @@ impl VolumeInfo {
         } else {
             &self.label
         };
+        let usb = if self.is_removable { " [USB]" } else { "" };
         format!(
-            "{}:\\ {} ({}, {:.1} / {:.1} GiB free)",
-            self.letter, lbl, self.fs_type, self.free_gib, self.total_gib
+            "{}:\\ {}{} ({}, {:.1} / {:.1} GiB free)",
+            self.letter, lbl, usb, self.fs_type, self.free_gib, self.total_gib
         )
     }
 
@@ -42,12 +44,19 @@ pub struct PhysicalDiskInfo {
     pub size_gib: f64,
     pub bus_type: String,
     pub is_system: bool,
+    pub is_readonly: bool,
 }
 
 impl PhysicalDiskInfo {
+    pub fn is_locked(&self) -> bool {
+        self.is_system || self.is_readonly
+    }
+
     pub fn display_name(&self) -> String {
         let tag = if self.is_system {
             " [WINDOWS - LOCKED]"
+        } else if self.is_readonly {
+            " [READ-ONLY - LOCKED]"
         } else {
             ""
         };
@@ -425,6 +434,7 @@ pub fn probe_system() -> SystemSnapshot {
                 free_gib: 248.5,
                 uuid: Some("F0125001124FCAF4".to_string()),
                 is_system: true,
+                is_removable: false,
             },
             VolumeInfo {
                 letter: "D".to_string(),
@@ -434,6 +444,17 @@ pub fn probe_system() -> SystemSnapshot {
                 free_gib: 512.0,
                 uuid: Some("A1B2C3D4E5F60708".to_string()),
                 is_system: false,
+                is_removable: false,
+            },
+            VolumeInfo {
+                letter: "E".to_string(),
+                label: "USB Drive".to_string(),
+                fs_type: "exFAT".to_string(),
+                total_gib: 119.2,
+                free_gib: 96.4,
+                uuid: Some("11223344".to_string()),
+                is_system: false,
+                is_removable: true,
             },
         ];
         let disks = vec![
@@ -443,6 +464,7 @@ pub fn probe_system() -> SystemSnapshot {
                 size_gib: 476.9,
                 bus_type: "NVMe".to_string(),
                 is_system: true,
+                is_readonly: false,
             },
             PhysicalDiskInfo {
                 number: 1,
@@ -450,6 +472,7 @@ pub fn probe_system() -> SystemSnapshot {
                 size_gib: 931.5,
                 bus_type: "NVMe".to_string(),
                 is_system: false,
+                is_readonly: false,
             },
         ];
         let installed = scan_installed_distros(&volumes);
@@ -478,7 +501,7 @@ fn run_ps(script: &str) -> String {
 }
 
 #[cfg(windows)]
-fn query_volume_uuid(letter: &str, fs_type: &str) -> Option<String> {
+pub fn query_volume_uuid(letter: &str, fs_type: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -527,8 +550,8 @@ fn probe_windows_system() -> SystemSnapshot {
         .to_uppercase();
 
     let vols_json = run_ps(
-        "Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | \
-         Select-Object DriveLetter,FileSystemLabel,FileSystem,Size,SizeRemaining | ConvertTo-Json -Compress",
+        "Get-Volume | Where-Object { $_.DriveLetter -and ($_.DriveType -eq 'Fixed' -or $_.DriveType -eq 'Removable') -and $_.FileSystem } | \
+         Select-Object DriveLetter,FileSystemLabel,FileSystem,DriveType,Size,SizeRemaining | ConvertTo-Json -Compress",
     );
     let mut volumes = Vec::new();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&vols_json) {
@@ -542,11 +565,15 @@ fn probe_windows_system() -> SystemSnapshot {
                 continue;
             }
             let fs_type = item["FileSystem"].as_str().unwrap_or("NTFS").to_string();
+            let is_removable = item["DriveType"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case("Removable"));
             let total = item["Size"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
             let free = item["SizeRemaining"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
             let uuid = query_volume_uuid(&letter, &fs_type);
             volumes.push(VolumeInfo {
                 is_system: letter == sys_drive,
+                is_removable,
                 label: item["FileSystemLabel"].as_str().unwrap_or("").to_string(),
                 fs_type,
                 total_gib: total,
@@ -559,7 +586,7 @@ fn probe_windows_system() -> SystemSnapshot {
     volumes.sort_by(|a, b| a.letter.cmp(&b.letter));
 
     let disks_json = run_ps(
-        "Get-Disk | Select-Object Number,FriendlyName,Size,BusType,IsSystem,IsBoot | ConvertTo-Json -Compress",
+        "Get-Disk | Select-Object Number,FriendlyName,Size,BusType,IsSystem,IsBoot,IsReadOnly | ConvertTo-Json -Compress",
     );
     let mut disks = Vec::new();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&disks_json) {
@@ -575,6 +602,7 @@ fn probe_windows_system() -> SystemSnapshot {
                 bus_type: item["BusType"].as_str().unwrap_or("").to_string(),
                 is_system: item["IsSystem"].as_bool().unwrap_or(false)
                     || item["IsBoot"].as_bool().unwrap_or(false),
+                is_readonly: item["IsReadOnly"].as_bool().unwrap_or(false),
             });
         }
     }

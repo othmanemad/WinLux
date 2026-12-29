@@ -137,6 +137,8 @@ pub struct InstallSection {
     pub host_fstype: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_drive_letter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_disk_number: Option<u32>,
     pub host_mountpoint: String,
     pub loop_image_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +181,8 @@ pub struct InstalledDistro {
     #[serde(default)]
     pub iso_path: Option<String>,
     pub mode: InstallMode,
+    #[serde(default)]
+    pub dedicated_disk_number: Option<u32>,
     pub drive_letter: String,
     pub install_dir: String,
     pub loop_image_path: Option<String>,
@@ -202,6 +206,8 @@ pub struct WinLuxState {
     pub iso_copy_to_install_dir: bool,
     pub iso_source_path: String,
     pub selected_disk_number: Option<u32>,
+    pub dedicated_wipe_ack: bool,
+    pub dedicated_confirm_text: String,
     pub mode: InstallMode,
     pub target_drive: String,
     pub install_folder: String,
@@ -229,6 +235,8 @@ impl WinLuxState {
             iso_copy_to_install_dir: true,
             iso_source_path: String::new(),
             selected_disk_number: None,
+            dedicated_wipe_ack: false,
+            dedicated_confirm_text: String::new(),
             mode: InstallMode::LoopNtfs,
             target_drive: "C".to_string(),
             install_folder: format!("C:\\WinLux\\{safe_id}"),
@@ -244,6 +252,20 @@ impl WinLuxState {
             host_uuid: None,
             host_fstype: "ntfs3".to_string(),
         }
+    }
+
+    pub fn expected_erase_phrase(&self) -> String {
+        format!("ERASE DISK {}", self.selected_disk_number.unwrap_or(0))
+    }
+
+    pub fn dedicated_confirmation_ok(&self) -> bool {
+        self.mode != InstallMode::DedicatedDrive
+            || (self.selected_disk_number.is_some()
+                && self.dedicated_wipe_ack
+                && self
+                    .dedicated_confirm_text
+                    .trim()
+                    .eq_ignore_ascii_case(&self.expected_erase_phrase()))
     }
 
     pub fn loop_image_windows_path(&self) -> String {
@@ -290,6 +312,9 @@ impl WinLuxState {
         }
         if self.mode == InstallMode::LoopNtfs && self.install_folder.trim().is_empty() {
             errs.push("Install folder cannot be empty.".to_string());
+        }
+        if self.mode == InstallMode::DedicatedDrive && self.selected_disk_number.is_none() {
+            errs.push("Select a non-Windows physical disk in Step 2.".to_string());
         }
 
         match self.source_kind {
@@ -360,6 +385,10 @@ impl WinLuxState {
                 host_partition_uuid: self.host_uuid.clone(),
                 host_fstype: Some(self.host_fstype.clone()),
                 host_drive_letter: Some(self.target_drive.clone()),
+                target_disk_number: match self.mode {
+                    InstallMode::DedicatedDrive => self.selected_disk_number,
+                    InstallMode::LoopNtfs => None,
+                },
                 host_mountpoint: "/mnt/host".to_string(),
                 loop_image_path,
                 iso_boot_preset,
@@ -760,5 +789,38 @@ mod tests {
         let info: InstalledDistro = serde_json::from_str(legacy).unwrap();
         assert_eq!(info.source_kind, InstallSourceKind::Bundle);
         assert_eq!(info.iso_path, None);
+        assert_eq!(info.dedicated_disk_number, None);
+    }
+
+    #[test]
+    fn dedicated_drive_requires_disk_and_confirmation() {
+        let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
+        s.iso_source_path = "C:\\Downloads\\ubuntu.iso".to_string();
+        s.mode = InstallMode::DedicatedDrive;
+        assert!(s.validate().iter().any(|e| e.contains("physical disk")));
+        assert!(!s.dedicated_confirmation_ok());
+
+        s.selected_disk_number = Some(2);
+        assert!(s.validate().is_empty());
+        assert_eq!(s.expected_erase_phrase(), "ERASE DISK 2");
+        assert!(!s.dedicated_confirmation_ok());
+
+        s.dedicated_wipe_ack = true;
+        s.dedicated_confirm_text = "wrong".to_string();
+        assert!(!s.dedicated_confirmation_ok());
+
+        s.dedicated_confirm_text = "erase disk 2".to_string();
+        assert!(s.dedicated_confirmation_ok());
+    }
+
+    #[test]
+    fn dedicated_drive_install_config_records_disk_number() {
+        let mut s = WinLuxState::for_distro("arch", "Arch Linux", "winlux-arch", 24);
+        s.source_kind = InstallSourceKind::Bundle;
+        s.mode = InstallMode::DedicatedDrive;
+        s.selected_disk_number = Some(1);
+        let cfg = s.to_install_config();
+        assert_eq!(cfg.install.target_disk_number, Some(1));
+        assert_eq!(cfg.install.loop_image_path, None);
     }
 }

@@ -535,6 +535,13 @@ impl WinLuxApp {
                                     InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                 };
                                 pill_badge(ui, info.source_kind.short_badge(), fg, bg);
+                                if info.mode == InstallMode::DedicatedDrive {
+                                    let lbl = match info.dedicated_disk_number {
+                                        Some(n) => format!("Dedicated Disk {n}"),
+                                        None => "Dedicated Disk".to_string(),
+                                    };
+                                    pill_badge(ui, &lbl, COL_WARNING, COL_WARNING_BG);
+                                }
                             });
                             ui.label(
                                 RichText::new(format!(
@@ -1047,38 +1054,131 @@ impl WinLuxApp {
                 );
                 ui.add_space(6.0);
 
-                match self.state.source_kind {
-                    InstallSourceKind::Iso => {
-                        self.state.mode = InstallMode::LoopNtfs;
-                        let prev_drive = self.state.target_drive.clone();
-                        egui::ComboBox::from_label("Target Windows Drive")
-                            .selected_text(format!("{}:\\", self.state.target_drive))
-                            .show_ui(ui, |ui| {
-                                for v in &self.snapshot.volumes {
-                                    if ui
-                                        .selectable_value(&mut self.state.target_drive, v.letter.clone(), v.display_name())
-                                        .clicked()
-                                    {
-                                        self.state.host_uuid = v.uuid.clone();
-                                    }
-                                }
-                            });
-                        if self.state.target_drive != prev_drive {
-                            self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
+                ui.horizontal_wrapped(|ui| {
+                    let prev_mode = self.state.mode;
+                    ui.radio_value(
+                        &mut self.state.mode,
+                        InstallMode::LoopNtfs,
+                        "Loop Image on Any Drive (Keep Existing Data)",
+                    );
+                    ui.radio_value(
+                        &mut self.state.mode,
+                        InstallMode::DedicatedDrive,
+                        "Dedicated Whole Drive (Erase Non-Windows Disk)",
+                    );
+                    if self.state.mode != prev_mode {
+                        self.state.dedicated_wipe_ack = false;
+                        self.state.dedicated_confirm_text.clear();
+                    }
+                });
+                ui.add_space(6.0);
+
+                if self.state.mode == InstallMode::DedicatedDrive {
+                    // Auto-select first unlocked non-Windows disk if none selected
+                    let first_unlocked = self
+                        .snapshot
+                        .disks
+                        .iter()
+                        .find(|d| !d.is_locked())
+                        .map(|d| d.number);
+                    if self.state.selected_disk_number.is_none() {
+                        self.state.selected_disk_number = first_unlocked;
+                    }
+                    // Ensure selected disk isn't locked after a refresh
+                    if let Some(sel) = self.state.selected_disk_number {
+                        if self
+                            .snapshot
+                            .disks
+                            .iter()
+                            .any(|d| d.number == sel && d.is_locked())
+                        {
+                            self.state.selected_disk_number = first_unlocked;
+                            self.state.dedicated_wipe_ack = false;
+                            self.state.dedicated_confirm_text.clear();
                         }
-                        if let Some(v) = self.snapshot.volumes.iter().find(|v| v.letter == self.state.target_drive) {
-                            free_space_bar(ui, v);
-                        }
-                        ui.add_space(6.0);
-                        ui.checkbox(
-                            &mut self.state.iso_copy_to_install_dir,
-                            "Copy .iso into the WinLux folder (recommended — keeps boot path intact even if you clean Downloads)",
+                    }
+
+                    if first_unlocked.is_none() {
+                        alert_banner(
+                            ui,
+                            COL_WARNING,
+                            COL_WARNING_BG,
+                            "No unlocked non-Windows physical disk detected. Connect a secondary SSD/USB drive and click 'Re-scan System', or switch to Loop Image mode.",
                         );
-                        ui.horizontal(|ui| {
-                            ui.label("Install Folder:");
-                            ui.add(egui::TextEdit::singleline(&mut self.state.install_folder).desired_width(340.0));
-                        });
+                    } else {
+                        let layout_desc = match self.state.source_kind {
+                            InstallSourceKind::Iso => {
+                                "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + NTFS data partition holding the .iso. Windows metadata & Desktop shortcut stay on your OS drive."
+                            }
+                            InstallSourceKind::Bundle => {
+                                "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + raw Linux root partition. Windows metadata & Desktop shortcut stay on your OS drive."
+                            }
+                        };
+                        ui.label(RichText::new(layout_desc).size(11.5).color(COL_MUTED));
                         ui.add_space(4.0);
+                        for d in &self.snapshot.disks {
+                            let enabled = !d.is_locked();
+                            let selected = self.state.selected_disk_number == Some(d.number);
+                            if ui
+                                .add_enabled(enabled, egui::RadioButton::new(selected, d.display_name()))
+                                .clicked()
+                                && self.state.selected_disk_number != Some(d.number)
+                            {
+                                self.state.selected_disk_number = Some(d.number);
+                                self.state.dedicated_wipe_ack = false;
+                                self.state.dedicated_confirm_text.clear();
+                            }
+                        }
+
+                        if let Some(sel_num) = self.state.selected_disk_number {
+                            if let Some(disk) = self.snapshot.disks.iter().find(|d| d.number == sel_num) {
+                                ui.add_space(8.0);
+                                let phrase = self.state.expected_erase_phrase();
+                                let confirmed = self.state.dedicated_confirmation_ok();
+                                egui::Frame::new()
+                                    .fill(if confirmed { COL_SUCCESS_BG } else { COL_DANGER_BG })
+                                    .stroke(Stroke::new(
+                                        1.2_f32,
+                                        if confirmed { COL_SUCCESS } else { COL_DANGER },
+                                    ))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Destructive Wipe Confirmation")
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+                                            if confirmed {
+                                                pill_badge(ui, "✓ Confirmed", COL_SUCCESS, COL_SUCCESS_BG);
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.checkbox(
+                                            &mut self.state.dedicated_wipe_ack,
+                                            format!(
+                                                "I understand Disk {} ({}, {:.1} GiB) will be completely erased and formatted as GPT.",
+                                                disk.number, disk.friendly_name, disk.size_gib
+                                            ),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label(format!("Type {} to confirm:", phrase));
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut self.state.dedicated_confirm_text)
+                                                    .desired_width(170.0)
+                                                    .hint_text(&phrase),
+                                            );
+                                        });
+                                    });
+                            }
+                        }
+                    }
+
+                    if self.state.source_kind == InstallSourceKind::Iso {
+                        ui.add_space(6.0);
                         egui::ComboBox::from_label("ISO Boot Preset")
                             .selected_text(self.state.iso_boot_preset.label())
                             .show_ui(ui, |ui| {
@@ -1092,33 +1192,53 @@ impl WinLuxApp {
                                 .color(COL_MUTED),
                         );
                     }
-                    InstallSourceKind::Bundle => {
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.state.mode, InstallMode::LoopNtfs, InstallMode::LoopNtfs.label());
-                            ui.radio_value(&mut self.state.mode, InstallMode::DedicatedDrive, InstallMode::DedicatedDrive.label());
+                } else {
+                    // LoopNtfs mode: any Fixed or Removable volume without wiping it
+                    let prev_drive = self.state.target_drive.clone();
+                    egui::ComboBox::from_label("Target Drive (Internal or USB)")
+                        .selected_text(format!("{}:\\", self.state.target_drive))
+                        .show_ui(ui, |ui| {
+                            for v in &self.snapshot.volumes {
+                                if ui
+                                    .selectable_value(&mut self.state.target_drive, v.letter.clone(), v.display_name())
+                                    .clicked()
+                                {
+                                    self.state.host_uuid = v.uuid.clone();
+                                }
+                            }
                         });
-                        ui.add_space(6.0);
-
-                        if self.state.mode == InstallMode::LoopNtfs {
-                            let prev_drive = self.state.target_drive.clone();
-                            egui::ComboBox::from_label("Target Windows Drive")
-                                .selected_text(format!("{}:\\", self.state.target_drive))
+                    if self.state.target_drive != prev_drive {
+                        self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
+                    }
+                    if let Some(v) = self.snapshot.volumes.iter().find(|v| v.letter == self.state.target_drive) {
+                        free_space_bar(ui, v);
+                    }
+                    ui.add_space(4.0);
+                    match self.state.source_kind {
+                        InstallSourceKind::Iso => {
+                            ui.checkbox(
+                                &mut self.state.iso_copy_to_install_dir,
+                                "Copy .iso into the WinLux folder (recommended — keeps boot path intact even if you clean Downloads)",
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label("Install Folder:");
+                                ui.add(egui::TextEdit::singleline(&mut self.state.install_folder).desired_width(340.0));
+                            });
+                            ui.add_space(4.0);
+                            egui::ComboBox::from_label("ISO Boot Preset")
+                                .selected_text(self.state.iso_boot_preset.label())
                                 .show_ui(ui, |ui| {
-                                    for v in &self.snapshot.volumes {
-                                        if ui
-                                            .selectable_value(&mut self.state.target_drive, v.letter.clone(), v.display_name())
-                                            .clicked()
-                                        {
-                                            self.state.host_uuid = v.uuid.clone();
-                                        }
+                                    for p in IsoBootPreset::all() {
+                                        ui.selectable_value(&mut self.state.iso_boot_preset, *p, p.label());
                                     }
                                 });
-                            if self.state.target_drive != prev_drive {
-                                self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
-                            }
-                            if let Some(v) = self.snapshot.volumes.iter().find(|v| v.letter == self.state.target_drive) {
-                                free_space_bar(ui, v);
-                            }
+                            ui.label(
+                                RichText::new(format!("Active preset: {}", self.effective_iso_preset().label()))
+                                    .size(11.0)
+                                    .color(COL_MUTED),
+                            );
+                        }
+                        InstallSourceKind::Bundle => {
                             ui.horizontal(|ui| {
                                 ui.label("Install Folder:");
                                 ui.add(egui::TextEdit::singleline(&mut self.state.install_folder).desired_width(340.0));
@@ -1132,21 +1252,6 @@ impl WinLuxApp {
                                 ui.radio_value(&mut self.state.root_fs, "ext4".to_string(), "ext4 (best resize)");
                                 ui.radio_value(&mut self.state.root_fs, "btrfs".to_string(), "btrfs (snapshots / zstd)");
                             });
-                        } else {
-                            alert_banner(
-                                ui,
-                                COL_WARNING,
-                                COL_WARNING_BG,
-                                "Dedicated-drive flashing is currently Dry-Run / Config Export only. Use 'Loop Image on Windows Drive' for live installation.",
-                            );
-                            ui.add_space(6.0);
-                            for d in &self.snapshot.disks {
-                                let enabled = !d.is_system;
-                                let selected = self.state.selected_disk_number == Some(d.number);
-                                if ui.add_enabled(enabled, egui::RadioButton::new(selected, d.display_name())).clicked() {
-                                    self.state.selected_disk_number = Some(d.number);
-                                }
-                            }
                         }
                     }
                 }
@@ -1247,7 +1352,7 @@ impl WinLuxApp {
     fn render_step_review(&mut self, ui: &mut egui::Ui) {
         let errs = self.state.validate();
         let source_ok = self.source_is_ready();
-        let dedicated_dryrun_only = self.state.mode == InstallMode::DedicatedDrive;
+        let confirm_ok = self.state.dedicated_confirmation_ok();
 
         // 2-column summary table
         card_frame().show(ui, |ui| {
@@ -1268,15 +1373,17 @@ impl WinLuxApp {
                             };
                             summary_row(ui, "Source", &format!("ISO Image — {src}"));
                             summary_row(ui, "Boot Preset", self.effective_iso_preset().label());
-                            summary_row(
-                                ui,
-                                "ISO Storage",
-                                if self.state.iso_copy_to_install_dir {
-                                    "Copy into WinLux folder"
-                                } else {
-                                    "Boot in-place from current path"
-                                },
-                            );
+                            if self.state.mode == InstallMode::LoopNtfs {
+                                summary_row(
+                                    ui,
+                                    "ISO Storage",
+                                    if self.state.iso_copy_to_install_dir {
+                                        "Copy into WinLux folder"
+                                    } else {
+                                        "Boot in-place from current path"
+                                    },
+                                );
+                            }
                         }
                         InstallSourceKind::Bundle => {
                             summary_row(ui, "Source", &format!("WinLux Bundle — {}", self.bundle_dir_input.trim()));
@@ -1285,7 +1392,16 @@ impl WinLuxApp {
                         }
                     }
                     summary_row(ui, "Install Mode", self.state.mode.label());
-                    summary_row(ui, "Destination", &self.state.install_folder);
+                    if self.state.mode == InstallMode::DedicatedDrive {
+                        let disk_desc = self
+                            .state
+                            .selected_disk_number
+                            .and_then(|n| self.snapshot.disks.iter().find(|d| d.number == n))
+                            .map(|d| d.display_name())
+                            .unwrap_or_else(|| "(none selected)".to_string());
+                        summary_row(ui, "Target Disk", &disk_desc);
+                    }
+                    summary_row(ui, "Metadata Dir", &self.state.install_folder);
                     summary_row(ui, "EFI Directory", &format!("\\EFI\\{}", self.state.efi_dir_name()));
                     summary_row(
                         ui,
@@ -1323,13 +1439,30 @@ impl WinLuxApp {
                     checklist_line(ui, COL_DANGER, "✕", e);
                 }
             }
-            if dedicated_dryrun_only {
-                checklist_line(
-                    ui,
-                    COL_WARNING,
-                    "⚠",
-                    "Dedicated-drive flashing is Dry-Run / Config Export only. Switch to Loop Mode for live install.",
-                );
+            if self.state.mode == InstallMode::DedicatedDrive {
+                ui.horizontal(|ui| {
+                    if confirm_ok {
+                        checklist_line(
+                            ui,
+                            COL_SUCCESS,
+                            "✓",
+                            &format!(
+                                "Destructive wipe confirmed for Disk {}.",
+                                self.state.selected_disk_number.unwrap_or(0)
+                            ),
+                        );
+                    } else {
+                        checklist_line(
+                            ui,
+                            COL_DANGER,
+                            "✕",
+                            "Complete the destructive wipe confirmation in Step 2 before installing.",
+                        );
+                        if ui.small_button("← Go to Step 2").clicked() {
+                            self.step = WizardStep::Configure;
+                        }
+                    }
+                });
             }
             if self.snapshot.fast_startup_enabled == Some(true) {
                 checklist_line(
@@ -1358,7 +1491,7 @@ impl WinLuxApp {
         ui.add_space(10.0);
 
         // Action bar
-        let can_install = !self.installing && errs.is_empty() && source_ok && !dedicated_dryrun_only;
+        let can_install = !self.installing && errs.is_empty() && source_ok && confirm_ok;
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.installing, egui::Button::new("← Back")).clicked() {
                 self.step = WizardStep::Configure;

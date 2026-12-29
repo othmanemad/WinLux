@@ -3,7 +3,7 @@
 ## 1. Overview & Goal
 **WinLux** is a universal, open-source **Linux-on-Windows Installer & Multi-Distro Desktop Launcher** ("Wubi 2.0" for UEFI).
 
-- **Install model:** Standard **Linux `.iso` image** (GRUB loopback, most common) **or** persistent Wubi-style loop image inside Windows NTFS (`<Drive>:\WinLux\<id>\<id>.img`, zero repartitioning). Dedicated whole-drive flashing is currently **Dry-Run / Config Export only**.
+- **Install model:** Standard **Linux `.iso` image** (GRUB loopback, most common), persistent Wubi-style loop image inside any Windows/secondary/USB drive (`<Drive>:\WinLux\<id>\<id>.img`, zero repartitioning), **or** full **Dedicated Whole-Drive** GPT install onto any non-Windows physical disk (both `.iso` and `.img.zst` bundles, with strict OS-disk lockouts and explicit `ERASE DISK N` confirmation).
 - **Desktop integration:** Each installed distro gets its own Windows Desktop icon shortcut (`Launch <Distro Name>.lnk` with `<id>.ico`). Double-clicking schedules a one-shot UEFI reboot directly into that distro (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Normal reboots always return straight to Windows.
 - **Distro strategy:** Built-in distro catalog (`catalog/distros.json`) + **`.iso` image boot** (v0.2.0) + local `.img.zst` bundle import + open-source reproducible builder scripts (`distro-builder/`).
 - **Origin:** Generalized from the proven Wubi-style UEFI loop-boot architecture developed for PengVIn OS, kept 100% standalone and distro-agnostic.
@@ -23,7 +23,7 @@
 | `assets/icons/` | Generated 128×128 RGBA `.png` + multi-size Windows `.ico` icons (8 emblems incl. `winlux`) |
 | `distro-builder/common/` | Generalized `winlux-loop.{install,hook}`, `winlux-firstboot.{py,service}`, `build-efi.sh` |
 | `distro-builder/arch-cachyos/` | Reproducible `build-distro.sh` + `packages-minimal.txt` for Arch & CachyOS |
-| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`, `v0.2.0`) |
+| `winlux-launcher/` | Native Rust (`eframe`/`egui` 0.31) GUI installer & multi-distro dashboard (`bin: WinLux`, `v0.3.0`) |
 
 ### `winlux-launcher/src/` Modules
 - **`main.rs`**: Deep Slate UI (`980×660`), sidebar with `v0.2.0` pill + installed count + System Health card, empty-state "How It Works" strip, inline Reboot/Uninstall confirmations, left-to-right 3-step install wizard (`Distro & Source` → `Storage & Options` → `Review & Install`), ISO & Bundle source switcher, family filter pills, free-space bars, color-coded toast banner, pre-flight checklist, dry-run JSON exporter, live progress bar + log console, and one-click Fast Startup toggle.
@@ -57,11 +57,11 @@
 
 ---
 
-## 4. Current Verified State (`v0.2.0`)
-- **Version:** `0.2.0` (`winlux-launcher/Cargo.toml`)
-- **Unit tests:** `cargo test` in `winlux-launcher/` (9 tests covering ID sanitization, loop/ISO paths, validation, GRUB bundle/ISO presets, serialization, and legacy metadata backwards compatibility).
+## 4. Current Verified State (`v0.3.0`)
+- **Version:** `0.3.0` (`winlux-launcher/Cargo.toml`)
+- **Unit tests:** `cargo test` in `winlux-launcher/` (11 tests covering ID sanitization, loop/ISO paths, validation, GRUB bundle/ISO presets, dedicated-drive confirmation & config serialization, and legacy metadata backwards compatibility).
 - **Windows release build:** Native MSVC build `winlux-launcher/target/release/WinLux.exe` (with embedded `winlux.ico` + `requireAdministrator` manifest).
-- **Release packaging:** `WinLux.exe`, `WinLux-v0.2.0-win64.zip`, `SHA256SUMS.txt`.
+- **Release packaging:** `WinLux.exe`, `WinLux-v0.3.0-win64.zip`, `SHA256SUMS.txt`.
 
 ---
 

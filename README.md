@@ -10,13 +10,12 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ## Features
 
-- **Standard `.iso` Image Support (v0.2.0):** Pick any official Linux `.iso` (Ubuntu, Linux Mint, Fedora, Arch Linux, CachyOS, Debian, or custom). WinLux inspects the ISO on Windows, detects the volume label and boot preset (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live), generates a UUID-anchored GRUB loopback config, and optionally copies the ISO into `C:\WinLux\<id>\` for safekeeping.
-- **Persistent Loop Mode (`.img.zst` Bundles):** Extracts a persistent ext4/btrfs root image inside Windows NTFS (`C:\WinLux\<id>\<id>.img`) with full first-boot user/hostname provisioning.
-- **Modernized Dark Slate GUI (v0.2.0):** Left-to-right 3-step install wizard, family filter pills, disk free-space bars, color-coded toast notifications, pre-flight checklist, inline **Confirm Reboot?** / **Confirm Delete?** protections, and real NTFS volume UUID detection (`fsutil fsinfo ntfsinfo`).
+- **Standard `.iso` Image Support (v0.2.0+):** Pick any official Linux `.iso` (Ubuntu, Linux Mint, Fedora, Arch Linux, CachyOS, Debian, or custom). WinLux inspects the ISO on Windows, detects the volume label and boot preset (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live), generates a UUID-anchored GRUB loopback config, and optionally copies the ISO into `WinLux\<id>\` for safekeeping.
+- **Non-Windows Drive Installs (v0.3.0):** Install **Loop / ISO images** onto any secondary internal or removable **USB** volume without erasing data, **or** perform a full **Dedicated Whole-Drive** GPT install (512 MiB FAT32 standalone EFI + NTFS ISO data or raw Linux root partition) onto any non-Windows physical disk with OS-disk lockouts and explicit `ERASE DISK N` confirmation.
+- **Persistent Loop Mode (`.img.zst` Bundles):** Extracts a persistent ext4/btrfs root image onto Windows or secondary drives with full first-boot user/hostname provisioning.
+- **Modernized Dark Slate GUI:** Left-to-right 3-step install wizard, family filter pills, disk free-space bars, color-coded toast notifications, pre-flight checklist, inline **Confirm Reboot?** / **Confirm Delete?** protections, and real NTFS volume UUID detection (`fsutil fsinfo ntfsinfo`).
 - **Multi-Distro Desktop Icons:** Every installed distro gets its own `.ico` Windows Desktop shortcut (`Launch CachyOS`, `Launch Ubuntu`, `Launch Fedora`, etc.).
-- **Clean Uninstall:** Removes the distro's BCD entry, `\EFI\WinLux-<id>\` folder, Desktop shortcut, and `C:\WinLux\<id>\` directory cleanly.
-
-> **Note:** Dedicated whole-drive flashing is currently **Dry-Run / Config Export only**; use **Loop Image on Windows Drive** for live installations.
+- **Clean Uninstall:** Removes the distro's BCD entry, `\EFI\WinLux-<id>\` folder, Desktop shortcut, and `WinLux\<id>\` metadata directory cleanly.
 
 ---
 
