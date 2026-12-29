@@ -1,0 +1,16 @@
+base
+linux
+linux-firmware
+mkinitcpio
+networkmanager
+sudo
+polkit
+dbus
+python
+e2fsprogs
+btrfs-progs
+dosfstools
+ntfs-3g
+zram-generator
+mesa
+noto-fonts

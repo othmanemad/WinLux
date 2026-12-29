@@ -1,0 +1,13 @@
+[Unit]
+Description=WinLux First-Boot Provisioner & RootFS Resizer
+DefaultDependencies=no
+After=local-fs.target
+Before=display-manager.service getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/winlux-firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

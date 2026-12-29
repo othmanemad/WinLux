@@ -1,0 +1,25 @@
+# Rust build output
+target/
+winlux-launcher/target/
+
+# Large OS images & boot payloads (never commit binary images or private signing keys)
+*.img
+*.img.zst
+*.iso
+*.efi
+*.exe
+*.key
+*.pem
+dist/
+out/
+out-signed/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.bak

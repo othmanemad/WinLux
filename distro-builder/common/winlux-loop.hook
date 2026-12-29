@@ -1,0 +1,60 @@
+#!/usr/bin/ash
+
+run_hook() {
+    [ -z "${winlux_loop:-}" ] && return 0
+    [ -z "${winlux_host_uuid:-}" ] && return 0
+
+    local host_mnt="/winlux_host"
+    local root_fs="${winlux_root_fs:-ext4}"
+    local host_dev=""
+    local i=0
+
+    msg ":: WinLux: waiting for host partition UUID=${winlux_host_uuid}..."
+    while [ "$i" -lt 30 ]; do
+        host_dev="$(blkid -U "${winlux_host_uuid}" 2>/dev/null)"
+        if [ -z "$host_dev" ]; then
+            host_dev="$(blkid -t PARTUUID="${winlux_host_uuid}" -o device 2>/dev/null | head -n1)"
+        fi
+        [ -n "$host_dev" ] && break
+        sleep 0.5
+        i=$((i + 1))
+    done
+
+    if [ -z "$host_dev" ]; then
+        err "WinLux: host partition ${winlux_host_uuid} not found!"
+        return 1
+    fi
+
+    mkdir -p "$host_mnt"
+    # Try clean rw NTFS3 mount first; fall back to force if Windows left dirty bit
+    if ! mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$host_dev" "$host_mnt" 2>/dev/null; then
+        msg ":: WinLux: retrying NTFS3 mount with force fallback..."
+        if ! mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$host_dev" "$host_mnt" 2>/dev/null; then
+            err "WinLux: failed to mount ${host_dev} as ntfs3"
+            return 1
+        fi
+    fi
+
+    local img_path="${host_mnt}${winlux_loop}"
+    if [ ! -f "$img_path" ]; then
+        err "WinLux: loop image not found at ${img_path}"
+        return 1
+    fi
+
+    local loop_dev
+    loop_dev="$(losetup -f --show "$img_path")"
+    if [ -z "$loop_dev" ]; then
+        err "WinLux: failed to attach loop device for ${img_path}"
+        return 1
+    fi
+
+    msg ":: WinLux: attached ${img_path} on ${loop_dev} (${root_fs})"
+    export root="$loop_dev"
+    export rootfstype="$root_fs"
+}
+
+run_latehook() {
+    [ -d /winlux_host ] && mountpoint -q /winlux_host || return 0
+    mkdir -p /new_root/mnt/host
+    mount --move /winlux_host /new_root/mnt/host
+}

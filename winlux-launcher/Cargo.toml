@@ -1,0 +1,31 @@
+[package]
+name = "winlux-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "Universal Wubi-style & dedicated-drive Linux installer and multi-distro Desktop launcher for Windows"
+license = "MIT"
+
+[[bin]]
+name = "WinLux"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zstd = "0.13"
+anyhow = "1"
+png = "0.18"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = true
+codegen-units = 1

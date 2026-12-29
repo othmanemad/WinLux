@@ -1,0 +1,30 @@
+#!/bin/bash
+
+build() {
+    add_module "loop"
+    add_module "ntfs3"
+    add_module "ext4"
+    add_module "btrfs"
+    add_module "nvme"
+    add_module "ahci"
+    add_module "vmd"
+    add_module "usb_storage"
+    add_module "uas"
+    add_module "sdhci_pci"
+    add_module "mmc_block"
+
+    add_binary "losetup"
+    add_binary "blkid"
+    add_binary "mount"
+    add_binary "umount"
+    add_binary "mountpoint"
+
+    add_runscript
+}
+
+help() {
+    cat <<EOF
+This hook mounts a Windows NTFS host partition and attaches a WinLux Linux root
+loop image specified via winlux_host_uuid= and winlux_loop= kernel parameters.
+EOF
+}
