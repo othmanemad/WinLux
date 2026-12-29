@@ -220,6 +220,13 @@ cd distro-builder/arch-cachyos
 - Avoid enabling BitLocker on the drive hosting loop/ISO images (or disable it first). Ensure the drive is fully decrypted before booting Linux.
 - WinLux never alters your Windows boot manager default — it always appends entries with `/addlast` and uses one-shot `bootsequence` for launches.
 
+## Credits & Inspiration
+
+- **Wubi** & **[wubiuefi](https://github.com/hakuna-m/wubiuefi)** — original inspiration for zero-partitioning, loop-image Linux-on-Windows installs.
+- **[GNU GRUB 2](https://www.gnu.org/software/grub/)** — UEFI NTFS and `loopback` ISO / loop-image booting.
+- **Linux Kernel (`ntfs3`) & Live-Boot Ecosystems** — native in-kernel `ntfs3` support and upstream live-boot standards (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live).
+- **Open-Source Rust Crates** — [egui / eframe](https://github.com/emilk/egui), [rfd](https://github.com/PolyMeilex/rfd), [serde](https://serde.rs/), and [zstd](https://github.com/facebook/zstd).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
