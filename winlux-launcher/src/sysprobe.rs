@@ -54,7 +54,7 @@ impl PhysicalDiskInfo {
 
     pub fn display_name(&self) -> String {
         let tag = if self.is_system {
-            " [WINDOWS - LOCKED]"
+            " [WINDOWS OS - PROTECTED]"
         } else if self.is_readonly {
             " [READ-ONLY - LOCKED]"
         } else {
@@ -586,7 +586,24 @@ fn probe_windows_system() -> SystemSnapshot {
     volumes.sort_by(|a, b| a.letter.cmp(&b.letter));
 
     let disks_json = run_ps(
-        "Get-Disk | Select-Object Number,FriendlyName,Size,BusType,IsSystem,IsBoot,IsReadOnly | ConvertTo-Json -Compress",
+        "$sysDrv = ($env:SystemDrive).TrimEnd(':'); \
+         Get-Disk | ForEach-Object { \
+           $dn = $_.Number; \
+           $parts = Get-Partition -DiskNumber $dn -ErrorAction SilentlyContinue; \
+           $prot = [bool]$_.IsSystem -or [bool]$_.IsBoot; \
+           foreach ($p in $parts) { \
+             if ($p.IsSystem -or $p.IsBoot -or $p.Type -eq 'System' -or $p.Type -eq 'Recovery') { $prot = $true } \
+             if ($p.DriveLetter) { \
+               $dl = ([string]$p.DriveLetter).TrimEnd(':'); \
+               if ($dl -ieq $sysDrv) { $prot = $true } \
+               if (Test-Path ($dl + ':\\Windows\\System32\\ntoskrnl.exe')) { $prot = $true } \
+             } \
+           } \
+           [PSCustomObject]@{ \
+             Number = $dn; FriendlyName = $_.FriendlyName; Size = $_.Size; \
+             BusType = [string]$_.BusType; IsSystem = $prot; IsReadOnly = [bool]$_.IsReadOnly \
+           } \
+         } | ConvertTo-Json -Compress",
     );
     let mut disks = Vec::new();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&disks_json) {

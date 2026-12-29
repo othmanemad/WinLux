@@ -13,8 +13,8 @@ use eframe::egui::{
     TextureHandle, Vec2,
 };
 use model::{
-    detect_script_interpreter, InstallMode, InstallSourceKind, IsoBootPreset, IsoProbeInfo,
-    PostInstallRunAs, WinLuxState,
+    compute_storage_bounds, detect_script_interpreter, InstallMode, InstallSourceKind,
+    IsoBootPreset, IsoProbeInfo, PostInstallRunAs, StorageBounds, WinLuxState,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -281,6 +281,32 @@ impl WinLuxApp {
             InstallSourceKind::Iso => self.iso_info.is_ready(),
             InstallSourceKind::Bundle => self.artifacts.is_ready(),
         }
+    }
+
+    fn current_storage_bounds(&self, entry: &DistroEntry) -> StorageBounds {
+        let drive_free_gib = self
+            .snapshot
+            .volumes
+            .iter()
+            .find(|v| v.letter == self.state.target_drive)
+            .map(|v| v.free_gib)
+            .unwrap_or(128.0);
+        let bundle_min_gib = self
+            .artifacts
+            .manifest_info
+            .as_ref()
+            .map(|m| (m.uncompressed_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64)
+            .unwrap_or(0);
+        compute_storage_bounds(
+            self.state.source_kind,
+            self.state.iso_copy_to_install_dir,
+            self.state.iso_allocate_storage,
+            self.iso_info.file_size_bytes,
+            bundle_min_gib,
+            entry.min_gib,
+            entry.recommended_gib,
+            drive_free_gib,
+        )
     }
 
     fn poll_deploy(&mut self) {
@@ -1008,6 +1034,9 @@ impl WinLuxApp {
         let errs = self.state.validate();
         let source_ok = self.source_is_ready();
         let confirm_ok = self.state.dedicated_confirmation_ok();
+        let entry = self.selected_entry().clone();
+        let bounds = self.current_storage_bounds(&entry);
+        let space_ok = self.state.mode != InstallMode::LoopNtfs || !bounds.insufficient_space;
         let script_trimmed = self.state.post_install_script_path.trim().to_string();
         let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
 
@@ -1108,6 +1137,7 @@ impl WinLuxApp {
                                         && errs.is_empty()
                                         && source_ok
                                         && confirm_ok
+                                        && space_ok
                                         && script_exists;
                                     let lbl = format!("Install {}", self.state.distro_name);
                                     let btn = egui::Button::new(
@@ -1589,6 +1619,17 @@ impl WinLuxApp {
                         egui::Label::new(RichText::new(layout_desc).size(11.5).color(COL_MUTED))
                             .wrap(),
                     );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        paint_dot(ui, COL_SUCCESS, 3.5);
+                        ui.label(
+                            RichText::new(
+                                "Windows OS, EFI system, and recovery disks are permanently locked and cannot be wiped.",
+                            )
+                            .size(11.5)
+                            .color(COL_SUCCESS),
+                        );
+                    });
                     ui.add_space(6.0);
                     for d in &self.snapshot.disks {
                         let enabled = !d.is_locked();
@@ -1721,12 +1762,31 @@ impl WinLuxApp {
                 {
                     free_space_bar(ui, v);
                 }
+                let bounds = self.current_storage_bounds(&entry);
+                let slider_enabled = self.state.source_kind == InstallSourceKind::Bundle
+                    || self.state.iso_allocate_storage;
+                if slider_enabled {
+                    self.state.size_gib = self
+                        .state
+                        .size_gib
+                        .clamp(bounds.min_gib, bounds.slider_max_gib);
+                } else {
+                    self.state.size_gib = bounds.iso_gib;
+                }
+
                 ui.add_space(6.0);
                 match self.state.source_kind {
                     InstallSourceKind::Iso => {
                         ui.checkbox(
                             &mut self.state.iso_copy_to_install_dir,
                             "Copy .iso into the WinLux folder (recommended)",
+                        );
+                        ui.checkbox(
+                            &mut self.state.iso_allocate_storage,
+                            format!(
+                                "Allocate persistent storage container ({}-storage.img)",
+                                self.state.distro_id
+                            ),
                         );
                         ui.horizontal(|ui| {
                             ui.label("Install Folder:");
@@ -1766,13 +1826,6 @@ impl WinLuxApp {
                                     .desired_width(w.min(420.0)),
                             );
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Disk Size (GiB):");
-                            ui.add(egui::Slider::new(
-                                &mut self.state.size_gib,
-                                entry.min_gib.max(8)..=256,
-                            ));
-                        });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Root Filesystem:");
                             ui.radio_value(
@@ -1787,6 +1840,115 @@ impl WinLuxApp {
                             );
                         });
                     }
+                }
+
+                ui.add_space(8.0);
+                paint_hairline(ui);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Storage Size")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    if self.state.source_kind == InstallSourceKind::Iso
+                        && !self.state.iso_allocate_storage
+                    {
+                        pill_badge(
+                            ui,
+                            &format!("ISO only: ~{} GiB", bounds.iso_gib),
+                            COL_MUTED,
+                            COL_ELEVATED,
+                            false,
+                        );
+                    } else if self.state.source_kind == InstallSourceKind::Iso {
+                        let extra = self.state.size_gib.saturating_sub(bounds.iso_gib);
+                        pill_badge(
+                            ui,
+                            &format!(
+                                "{} GiB total (~{} GiB ISO + {} GiB storage)",
+                                self.state.size_gib, bounds.iso_gib, extra
+                            ),
+                            COL_PRIMARY,
+                            COL_PRIMARY_BG,
+                            false,
+                        );
+                    }
+                });
+                ui.add_space(4.0);
+                if slider_enabled {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [260.0_f32.min(ui.available_width() * 0.65), 22.0],
+                            egui::Slider::new(
+                                &mut self.state.size_gib,
+                                bounds.min_gib..=bounds.slider_max_gib,
+                            )
+                            .suffix(" GiB"),
+                        );
+                        if ui.add(ghost_button("Min")).clicked() {
+                            self.state.size_gib = bounds.min_gib;
+                        }
+                        if bounds.rec_gib <= bounds.safe_max_gib
+                            && ui.add(ghost_button("Rec")).clicked()
+                        {
+                            self.state.size_gib = bounds.rec_gib;
+                        }
+                        for preset in [64_u64, 128_u64] {
+                            if preset >= bounds.min_gib
+                                && preset <= bounds.safe_max_gib
+                                && ui.add(ghost_button(&format!("{preset} GiB"))).clicked()
+                            {
+                                self.state.size_gib = preset;
+                            }
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(
+                        ui,
+                        &format!("Min needed: {} GiB", bounds.min_gib),
+                        COL_WARNING,
+                        COL_WARNING_BG,
+                        false,
+                    );
+                    pill_badge(
+                        ui,
+                        &format!("Recommended: {} GiB", bounds.rec_gib),
+                        COL_PRIMARY,
+                        COL_PRIMARY_BG,
+                        false,
+                    );
+                    pill_badge(
+                        ui,
+                        &format!("Max safe: {} GiB (4 GiB free headroom)", bounds.safe_max_gib),
+                        if bounds.insufficient_space {
+                            COL_DANGER
+                        } else {
+                            COL_SUCCESS
+                        },
+                        if bounds.insufficient_space {
+                            COL_DANGER_BG
+                        } else {
+                            COL_SUCCESS_BG
+                        },
+                        false,
+                    );
+                });
+                if bounds.insufficient_space {
+                    ui.add_space(6.0);
+                    alert_banner(
+                        ui,
+                        COL_DANGER,
+                        COL_DANGER_BG,
+                        "Insufficient free space on target drive.",
+                        &format!(
+                            "Minimum required is {} GiB, but only {} GiB is safely available (keeping 4 GiB headroom for Windows). Pick another drive or free up space.",
+                            bounds.min_gib, bounds.safe_max_gib
+                        ),
+                    );
                 }
             }
         });
@@ -2022,6 +2184,8 @@ impl WinLuxApp {
         let errs = self.state.validate();
         let source_ok = self.source_is_ready();
         let confirm_ok = self.state.dedicated_confirmation_ok();
+        let entry = self.selected_entry().clone();
+        let bounds = self.current_storage_bounds(&entry);
         let script_trimmed = self.state.post_install_script_path.trim().to_string();
         let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
 
@@ -2067,6 +2231,18 @@ impl WinLuxApp {
                                         "Boot in-place from current path"
                                     },
                                 );
+                                let alloc_label = if self.state.iso_allocate_storage {
+                                    let extra = self.state.size_gib.saturating_sub(bounds.iso_gib);
+                                    format!(
+                                        "{} GiB (ISO ~{:.2} GiB + {} GiB storage file)",
+                                        self.state.size_gib,
+                                        self.iso_info.size_gib(),
+                                        extra
+                                    )
+                                } else {
+                                    format!("~{:.2} GiB (ISO only)", self.iso_info.size_gib())
+                                };
+                                summary_row(ui, "Allocated Storage", &alloc_label);
                             }
                         }
                         InstallSourceKind::Bundle => {
@@ -2165,6 +2341,27 @@ impl WinLuxApp {
             } else {
                 for e in &errs {
                     checklist_line(ui, COL_DANGER, e);
+                }
+            }
+            if self.state.mode == InstallMode::LoopNtfs {
+                if bounds.insufficient_space {
+                    checklist_line(
+                        ui,
+                        COL_DANGER,
+                        &format!(
+                            "Not enough free space on {}:\\ (needs {} GiB min, {} GiB safely available with 4 GiB headroom).",
+                            self.state.target_drive, bounds.min_gib, bounds.safe_max_gib
+                        ),
+                    );
+                } else {
+                    checklist_line(
+                        ui,
+                        COL_SUCCESS,
+                        &format!(
+                            "Storage fits safely on {}:\\ ({} GiB allocated; {} GiB max safe with 4 GiB headroom).",
+                            self.state.target_drive, self.state.size_gib, bounds.safe_max_gib
+                        ),
+                    );
                 }
             }
             if self.state.mode == InstallMode::DedicatedDrive {

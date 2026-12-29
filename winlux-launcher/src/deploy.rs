@@ -414,8 +414,56 @@ fn deploy_iso_inner(
                 )));
                 fs::metadata(&src_iso)?.len()
             };
-            let size_gib =
-                ((iso_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64).max(1);
+            let iso_gib_on_disk = if state.iso_copy_to_install_dir {
+                ((iso_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64).max(1)
+            } else {
+                0
+            };
+            let size_gib = if state.iso_allocate_storage {
+                let storage_gib = state.size_gib.saturating_sub(iso_gib_on_disk);
+                if storage_gib > 0 {
+                    let storage_path =
+                        install_dir.join(format!("{}-storage.img", state.distro_id));
+                    let _ = tx.send(DeployEvent::Progress {
+                        frac: 0.74,
+                        label: format!(
+                            "Allocating {} GiB persistent storage container...",
+                            storage_gib
+                        ),
+                    });
+                    let storage_file = File::create(&storage_path).with_context(|| {
+                        format!("create storage image {}", storage_path.display())
+                    })?;
+                    storage_file
+                        .set_len(storage_gib * 1024 * 1024 * 1024)
+                        .with_context(|| {
+                            format!("allocate {} GiB storage image", storage_gib)
+                        })?;
+                    drop(storage_file);
+                    let storage_readme = format!(
+                        "WinLux Persistent Storage Container\n\
+                         ===================================\n\
+                         File : {id}-storage.img\n\
+                         Size : {storage_gib} GiB (sparse-allocated on NTFS)\n\
+                         \n\
+                         Inside Linux, format and mount this container once:\n\
+                           sudo mkfs.ext4 /path/to/{id}-storage.img\n\
+                           sudo mkdir -p /mnt/winlux-storage\n\
+                           sudo mount -o loop /path/to/{id}-storage.img /mnt/winlux-storage\n",
+                        id = state.distro_id,
+                        storage_gib = storage_gib
+                    );
+                    fs::write(install_dir.join("storage-README.txt"), storage_readme)?;
+                    let _ = tx.send(DeployEvent::Log(format!(
+                        "Allocated {} GiB sparse storage container: {}",
+                        storage_gib,
+                        storage_path.display()
+                    )));
+                }
+                state.size_gib
+            } else {
+                ((iso_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64).max(1)
+            };
 
             let _ = tx.send(DeployEvent::Progress {
                 frac: 0.78,
@@ -756,12 +804,25 @@ fn verify_disk_is_non_system_windows(disk_num: u32) -> Result<()> {
     let script = format!(
         "$d = Get-Disk -Number {disk_num} -ErrorAction Stop\n\
          $sysDrv = ($env:SystemDrive).TrimEnd(':')\n\
-         $sysDisk = (Get-Partition -DriveLetter $sysDrv -ErrorAction SilentlyContinue).DiskNumber\n\
+         $parts = Get-Partition -DiskNumber {disk_num} -ErrorAction SilentlyContinue\n\
+         $hasOsDrive = $false\n\
+         $hasSysPart = $false\n\
+         $hasWinKernel = $false\n\
+         foreach ($p in $parts) {{\n\
+           if ($p.IsSystem -or $p.IsBoot -or $p.Type -eq 'System' -or $p.Type -eq 'Recovery') {{ $hasSysPart = $true }}\n\
+           if ($p.DriveLetter) {{\n\
+             $dl = ([string]$p.DriveLetter).TrimEnd(':')\n\
+             if ($dl -ieq $sysDrv) {{ $hasOsDrive = $true }}\n\
+             if (Test-Path ($dl + ':\\Windows\\System32\\ntoskrnl.exe')) {{ $hasWinKernel = $true }}\n\
+           }}\n\
+         }}\n\
          [PSCustomObject]@{{\n\
            isSystem = [bool]$d.IsSystem\n\
            isBoot = [bool]$d.IsBoot\n\
            isReadOnly = [bool]$d.IsReadOnly\n\
-           isOsDrive = ($sysDisk -eq {disk_num})\n\
+           isOsDrive = $hasOsDrive\n\
+           hasSysPart = $hasSysPart\n\
+           hasWinKernel = $hasWinKernel\n\
          }} | ConvertTo-Json -Compress"
     );
     let out = run_cmd(
@@ -772,8 +833,12 @@ fn verify_disk_is_non_system_windows(disk_num: u32) -> Result<()> {
     if val["isSystem"].as_bool().unwrap_or(true)
         || val["isBoot"].as_bool().unwrap_or(true)
         || val["isOsDrive"].as_bool().unwrap_or(true)
+        || val["hasSysPart"].as_bool().unwrap_or(true)
+        || val["hasWinKernel"].as_bool().unwrap_or(true)
     {
-        bail!("Refusing to wipe Disk {disk_num}: it is a Windows system/boot disk.");
+        bail!(
+            "Refusing to wipe Disk {disk_num}: it contains a Windows OS, EFI system, boot, or recovery partition."
+        );
     }
     if val["isReadOnly"].as_bool().unwrap_or(false) {
         bail!("Refusing to wipe Disk {disk_num}: disk is marked read-only.");

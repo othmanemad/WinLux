@@ -187,6 +187,64 @@ pub struct InstallSection {
     pub loop_image_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iso_boot_preset: Option<String>,
+    #[serde(default)]
+    pub iso_allocate_storage: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageBounds {
+    pub min_gib: u64,
+    pub rec_gib: u64,
+    pub safe_max_gib: u64,
+    pub slider_max_gib: u64,
+    pub iso_gib: u64,
+    pub insufficient_space: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_storage_bounds(
+    source_kind: InstallSourceKind,
+    iso_copy: bool,
+    iso_allocate_storage: bool,
+    iso_size_bytes: u64,
+    bundle_min_gib: u64,
+    distro_min_gib: u64,
+    distro_rec_gib: u64,
+    drive_free_gib: f64,
+) -> StorageBounds {
+    let iso_gib = if iso_copy {
+        ((iso_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)).ceil() as u64).max(2)
+    } else {
+        1
+    };
+    let (min_gib, rec_gib) = match source_kind {
+        InstallSourceKind::Bundle => {
+            let min = distro_min_gib.max(8).max(bundle_min_gib);
+            let rec = distro_rec_gib.max(min);
+            (min, rec)
+        }
+        InstallSourceKind::Iso => {
+            if iso_allocate_storage {
+                let min = (iso_gib + 4).max(6);
+                let rec = distro_rec_gib.max(min + 8);
+                (min, rec)
+            } else {
+                (iso_gib, iso_gib)
+            }
+        }
+    };
+    // Always leave 4 GiB free headroom on the Windows target drive
+    let safe_max_gib = ((drive_free_gib - 4.0).floor().max(0.0) as u64).min(256);
+    let insufficient_space = safe_max_gib < min_gib;
+    let slider_max_gib = safe_max_gib.max(min_gib);
+    StorageBounds {
+        min_gib,
+        rec_gib,
+        safe_max_gib,
+        slider_max_gib,
+        iso_gib,
+        insufficient_space,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +308,7 @@ pub struct WinLuxState {
     pub source_kind: InstallSourceKind,
     pub iso_boot_preset: IsoBootPreset,
     pub iso_copy_to_install_dir: bool,
+    pub iso_allocate_storage: bool,
     pub iso_source_path: String,
     pub selected_disk_number: Option<u32>,
     pub dedicated_wipe_ack: bool,
@@ -282,6 +341,7 @@ impl WinLuxState {
             source_kind: InstallSourceKind::Iso,
             iso_boot_preset: IsoBootPreset::Auto,
             iso_copy_to_install_dir: true,
+            iso_allocate_storage: true,
             iso_source_path: String::new(),
             selected_disk_number: None,
             dedicated_wipe_ack: false,
@@ -384,6 +444,9 @@ impl WinLuxState {
                 } else if !p.to_ascii_lowercase().ends_with(".iso") {
                     errs.push("Selected image path must end with .iso.".to_string());
                 }
+                if self.iso_allocate_storage && self.size_gib < 2 {
+                    errs.push("Allocated ISO storage size must be at least 2 GiB.".to_string());
+                }
             }
             InstallSourceKind::Bundle => {
                 if self.size_gib < 8 {
@@ -472,6 +535,8 @@ impl WinLuxState {
                 host_mountpoint: "/mnt/host".to_string(),
                 loop_image_path,
                 iso_boot_preset,
+                iso_allocate_storage: self.source_kind == InstallSourceKind::Iso
+                    && self.iso_allocate_storage,
             },
             linux: LinuxSection {
                 username: self.username.trim().to_string(),
@@ -945,5 +1010,77 @@ mod tests {
         let cfg = s.to_install_config();
         assert_eq!(cfg.install.target_disk_number, Some(1));
         assert_eq!(cfg.install.loop_image_path, None);
+    }
+
+    #[test]
+    fn storage_bounds_iso_with_and_without_allocation() {
+        let gib = 1024 * 1024 * 1024_u64;
+        // 3.2 GiB ISO copied + storage container on a drive with 100 GiB free
+        let b_alloc = compute_storage_bounds(
+            InstallSourceKind::Iso,
+            true,
+            true,
+            (3.2 * gib as f64) as u64,
+            0,
+            16,
+            32,
+            100.0,
+        );
+        assert_eq!(b_alloc.iso_gib, 4);
+        assert_eq!(b_alloc.min_gib, 8);
+        assert_eq!(b_alloc.rec_gib, 32);
+        assert_eq!(b_alloc.safe_max_gib, 96);
+        assert_eq!(b_alloc.slider_max_gib, 96);
+        assert!(!b_alloc.insufficient_space);
+
+        // ISO only (no storage container)
+        let b_only = compute_storage_bounds(
+            InstallSourceKind::Iso,
+            true,
+            false,
+            (3.2 * gib as f64) as u64,
+            0,
+            16,
+            32,
+            100.0,
+        );
+        assert_eq!(b_only.min_gib, 4);
+        assert_eq!(b_only.rec_gib, 4);
+        assert!(!b_only.insufficient_space);
+    }
+
+    #[test]
+    fn storage_bounds_bundle_respects_manifest_and_headroom() {
+        // Bundle manifest requires 20 GiB, distro min is 16, free is 50 GiB -> max safe 46 GiB
+        let b = compute_storage_bounds(
+            InstallSourceKind::Bundle,
+            false,
+            false,
+            0,
+            20,
+            16,
+            32,
+            50.0,
+        );
+        assert_eq!(b.min_gib, 20);
+        assert_eq!(b.rec_gib, 32);
+        assert_eq!(b.safe_max_gib, 46);
+        assert!(!b.insufficient_space);
+
+        // Tight free space (10 GiB free -> 6 GiB safe after 4 GiB headroom) triggers insufficient_space
+        let tight = compute_storage_bounds(
+            InstallSourceKind::Bundle,
+            false,
+            false,
+            0,
+            12,
+            16,
+            32,
+            10.0,
+        );
+        assert_eq!(tight.min_gib, 16);
+        assert_eq!(tight.safe_max_gib, 6);
+        assert_eq!(tight.slider_max_gib, 16);
+        assert!(tight.insufficient_space);
     }
 }
