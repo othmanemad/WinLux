@@ -214,9 +214,6 @@ impl WinLuxApp {
         self.state.distro_name = e.name.clone();
         self.state.hostname = e.default_hostname.clone();
         self.state.size_gib = e.recommended_gib;
-        if self.state.source_kind == InstallSourceKind::Bundle {
-            self.state.install_folder = format!("{}:\\WinLux\\{}", self.state.target_drive, e.id);
-        }
     }
 
     fn sync_target_drive_from_folder(&mut self, folder: &str) {
@@ -1138,15 +1135,46 @@ impl WinLuxApp {
                 .color(Color32::WHITE),
         );
         ui.add_space(8.0);
+        let mut nav_target: Option<WizardStep> = None;
+        let mut block_msg: Option<&'static str> = None;
+        let source_ok = self.source_is_ready();
+        let dest_ok = self.state.mode != InstallMode::LoopNtfs
+            || !self.state.install_folder.trim().is_empty();
         render_stepper(ui, self.step, self.installing, |target| {
-            self.step = target;
+            match target {
+                WizardStep::SelectDistro => nav_target = Some(target),
+                WizardStep::Configure => {
+                    if source_ok {
+                        nav_target = Some(target);
+                    } else {
+                        block_msg = Some("Select an installation source in Step 1 first.");
+                    }
+                }
+                WizardStep::ReviewAndInstall => {
+                    if !source_ok {
+                        block_msg = Some("Select an installation source in Step 1 first.");
+                    } else if !dest_ok {
+                        block_msg = Some("Choose a destination folder in Step 2 first.");
+                    } else {
+                        nav_target = Some(target);
+                    }
+                }
+            }
         });
+        if let Some(target) = nav_target {
+            self.step = target;
+        }
+        if let Some(msg) = block_msg {
+            self.set_toast(ToastKind::Warning, msg);
+        }
         ui.add_space(10.0);
     }
 
     fn render_wizard_footer(&mut self, ui: &mut egui::Ui) {
         let errs = self.state.validate();
         let source_ok = self.source_is_ready();
+        let dest_ok = self.state.mode != InstallMode::LoopNtfs
+            || !self.state.install_folder.trim().is_empty();
         let confirm_ok = self.state.dedicated_confirmation_ok();
         let entry = self.selected_entry().clone();
         let bounds = self.current_storage_bounds(&entry);
@@ -1164,25 +1192,38 @@ impl WinLuxApp {
                     // Left: Back button (when past step 1)
                     match self.step {
                         WizardStep::SelectDistro => {
-                            let dot_col = if source_ok { COL_SUCCESS } else { COL_DIM };
+                            let dot_col = if source_ok { COL_SUCCESS } else { COL_WARNING };
                             paint_dot(ui, dot_col, 4.0);
                             let hint = if source_ok {
                                 "Source ready to configure"
                             } else {
                                 match self.state.source_kind {
-                                    InstallSourceKind::Iso => "Select a .iso image (or preview Step 2)",
-                                    InstallSourceKind::Bundle => "Select a complete bundle folder",
+                                    InstallSourceKind::Iso => {
+                                        "Required: Select a valid .iso file to continue"
+                                    }
+                                    InstallSourceKind::Bundle => {
+                                        "Required: Select a complete bundle folder to continue"
+                                    }
                                 }
                             };
                             ui.label(
                                 RichText::new(hint)
                                     .size(12.0)
-                                    .color(if source_ok { COL_SUCCESS } else { COL_MUTED }),
+                                    .color(if source_ok { COL_SUCCESS } else { COL_WARNING }),
                             );
                         }
                         WizardStep::Configure => {
                             if ui.add(ghost_button("<  Back")).clicked() {
                                 self.step = WizardStep::SelectDistro;
+                            }
+                            if !dest_ok {
+                                ui.add_space(8.0);
+                                paint_dot(ui, COL_WARNING, 4.0);
+                                ui.label(
+                                    RichText::new("Required: Choose a destination folder")
+                                        .size(12.0)
+                                        .color(COL_WARNING),
+                                );
                             }
                         }
                         WizardStep::ReviewAndInstall => {
@@ -1224,7 +1265,13 @@ impl WinLuxApp {
                         match self.step {
                             WizardStep::SelectDistro => {
                                 if ui
-                                    .add(primary_button("Next: Storage & Options  >", Vec2::new(205.0, 36.0)))
+                                    .add_enabled(
+                                        source_ok,
+                                        primary_button(
+                                            "Next: Storage & Options  >",
+                                            Vec2::new(205.0, 36.0),
+                                        ),
+                                    )
                                     .clicked()
                                 {
                                     self.step = WizardStep::Configure;
@@ -1232,7 +1279,13 @@ impl WinLuxApp {
                             }
                             WizardStep::Configure => {
                                 if ui
-                                    .add(primary_button("Next: Review & Install  >", Vec2::new(200.0, 36.0)))
+                                    .add_enabled(
+                                        dest_ok,
+                                        primary_button(
+                                            "Next: Review & Install  >",
+                                            Vec2::new(200.0, 36.0),
+                                        ),
+                                    )
                                     .clicked()
                                 {
                                     self.step = WizardStep::ReviewAndInstall;
@@ -1501,7 +1554,10 @@ impl WinLuxApp {
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.state.iso_source_path)
                                 .desired_width(edit_w)
-                                .hint_text("C:\\Users\\You\\Downloads\\ubuntu-24.04-desktop-amd64.iso"),
+                                .hint_text(
+                                    RichText::new("No .iso selected — click Browse .iso...")
+                                        .color(COL_DIM),
+                                ),
                         );
                         if edit.changed() {
                             self.rescan_iso();
@@ -1575,7 +1631,10 @@ impl WinLuxApp {
                             let e = ui.add(
                                 egui::TextEdit::singleline(&mut self.custom_grub_efi_input)
                                     .desired_width(w)
-                                    .hint_text("C:\\WinLux\\boot\\winlux-grubx64.efi"),
+                                    .hint_text(
+                                        RichText::new("Optional: browse for winlux-grubx64.efi...")
+                                            .color(COL_DIM),
+                                    ),
                             );
                             if e.changed() {
                                 self.rescan_iso();
@@ -1607,7 +1666,12 @@ impl WinLuxApp {
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut self.bundle_dir_input)
                                 .desired_width(edit_w)
-                                .hint_text("C:\\Downloads\\cachyos-bundle"),
+                                .hint_text(
+                                    RichText::new(
+                                        "No bundle folder selected — click Browse Folder...",
+                                    )
+                                    .color(COL_DIM),
+                                ),
                         );
                         if edit.changed() {
                             self.artifacts =
@@ -1864,12 +1928,7 @@ impl WinLuxApp {
                             }
                         }
                     });
-                if self.state.target_drive != prev_drive
-                    && self.state.source_kind == InstallSourceKind::Bundle
-                {
-                    self.state.install_folder =
-                        format!("{}:\\WinLux\\{}", self.state.target_drive, self.state.distro_id);
-                }
+                let _ = prev_drive;
                 if let Some(v) = self
                     .snapshot
                     .volumes
@@ -1911,7 +1970,12 @@ impl WinLuxApp {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.state.install_folder)
                                     .desired_width(w.min(400.0))
-                                    .hint_text("Choose destination folder (e.g. D:\\WinLux\\ubuntu)..."),
+                                    .hint_text(
+                                        RichText::new(
+                                            "No folder selected — click Browse Folder...",
+                                        )
+                                        .color(COL_DIM),
+                                    ),
                             );
                             if edit.changed() {
                                 let chosen = self.state.install_folder.clone();
@@ -1955,7 +2019,12 @@ impl WinLuxApp {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.state.install_folder)
                                     .desired_width(w.min(400.0))
-                                    .hint_text("Choose install folder (e.g. C:\\WinLux\\arch)..."),
+                                    .hint_text(
+                                        RichText::new(
+                                            "No folder selected — click Browse Folder...",
+                                        )
+                                        .color(COL_DIM),
+                                    ),
                             );
                             if edit.changed() {
                                 let chosen = self.state.install_folder.clone();
