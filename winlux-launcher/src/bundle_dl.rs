@@ -991,4 +991,38 @@ mod tests {
         assert_eq!(format_eta(134), "2m 14s");
         assert_eq!(format_eta(3905), "1h 05m");
     }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_converter_download_and_sha256_verify() {
+        let dir = std::env::temp_dir().join("winlux-converter-live-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ok = download_converter_windows(&dir, &cancel, &tx).expect("converter download failed");
+        assert!(ok, "converter download was cancelled");
+        let mut progress_count = 0usize;
+        let mut finished = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                BundleDlEvent::Progress(_) => progress_count += 1,
+                BundleDlEvent::Finished { total_bytes, .. } => {
+                    println!("Finished total_bytes={total_bytes}");
+                    finished = true;
+                }
+                BundleDlEvent::Failed(e) => panic!("unexpected failure: {e}"),
+                BundleDlEvent::Cancelled => panic!("unexpected cancel"),
+            }
+        }
+        println!("progress_events={progress_count}");
+        assert!(finished);
+        assert!(progress_count > 0);
+        for name in ["vmlinuz-converter", "initramfs-converter.img", "winlux-grubx64.efi"] {
+            let len = std::fs::metadata(dir.join(name)).expect("asset missing").len();
+            println!("verified {name}: {len} bytes");
+            assert!(len > 1_000_000);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
