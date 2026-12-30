@@ -108,6 +108,40 @@ pub struct SystemSnapshot {
     pub installed: Vec<InstalledDistro>,
 }
 
+/// Host timezone as an IANA name (e.g. `Asia/Amman`), or `None` if it cannot be determined.
+pub fn detect_timezone() -> Option<String> {
+    let tz = iana_time_zone::get_timezone().ok()?;
+    let tz = tz.trim();
+    (!tz.is_empty()).then(|| modern_timezone_name(tz).to_string())
+}
+
+/// Windows still reports some pre-rename IANA names. Debian and Ubuntu ship those only in the
+/// optional `tzdata-legacy` package, so an unmapped name would silently leave Linux on UTC.
+fn modern_timezone_name(tz: &str) -> &str {
+    match tz {
+        "Africa/Asmera" => "Africa/Asmara",
+        "America/Buenos_Aires" => "America/Argentina/Buenos_Aires",
+        "America/Catamarca" => "America/Argentina/Catamarca",
+        "America/Coral_Harbour" => "America/Atikokan",
+        "America/Cordoba" => "America/Argentina/Cordoba",
+        "America/Godthab" => "America/Nuuk",
+        "America/Indianapolis" => "America/Indiana/Indianapolis",
+        "America/Jujuy" => "America/Argentina/Jujuy",
+        "America/Louisville" => "America/Kentucky/Louisville",
+        "America/Mendoza" => "America/Argentina/Mendoza",
+        "Asia/Calcutta" => "Asia/Kolkata",
+        "Asia/Katmandu" => "Asia/Kathmandu",
+        "Asia/Rangoon" => "Asia/Yangon",
+        "Asia/Saigon" => "Asia/Ho_Chi_Minh",
+        "Atlantic/Faeroe" => "Atlantic/Faroe",
+        "Europe/Kiev" => "Europe/Kyiv",
+        "Pacific/Enderbury" => "Pacific/Kanton",
+        "Pacific/Ponape" => "Pacific/Pohnpei",
+        "Pacific/Truk" => "Pacific/Chuuk",
+        other => other,
+    }
+}
+
 pub fn find_bundled_grub_efi() -> Option<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -755,5 +789,25 @@ fn probe_windows_system() -> SystemSnapshot {
         volumes,
         disks,
         installed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_timezone_names_are_modernized() {
+        assert_eq!(modern_timezone_name("Asia/Calcutta"), "Asia/Kolkata");
+        assert_eq!(modern_timezone_name("Europe/Kiev"), "Europe/Kyiv");
+        assert_eq!(modern_timezone_name("Asia/Amman"), "Asia/Amman");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_windows_timezone_as_iana_name() {
+        let tz = detect_timezone().expect("Windows timezone should be detectable");
+        println!("detected timezone: {tz}");
+        assert!(tz == "UTC" || tz.contains('/'), "not an IANA name: {tz}");
     }
 }

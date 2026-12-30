@@ -78,7 +78,7 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 1. **Install Mode & Folder:** Keep **Loop Image on Windows Drive (No Repartitioning)** selected, pick your drive (`C:\`, `D:\`, or USB) and **Browse Folder** for the install directory.
 2. **Storage Size & Filesystem:** Drag the **Storage Size** slider (shows **Min needed**, **Recommended**, and **Max safe** with 4 GiB Windows headroom) and pick **`ext4`** (easiest to resize) or **`btrfs`** (snapshots/zstd).
    - Leave **Copy `.iso` into the install folder** and **Delete temporary `.iso` copy automatically after conversion succeeds** checked to keep things clean and reclaim disk space afterward.
-3. **Linux Account & Desktop Integration:** Set your **Username** (lowercase), **Password** (with Show/Hide toggle — auto-scrubbed from `convert.json` after first boot), **Hostname**, **Timezone**, and **Keymap**, and keep **Auto-login** + **Desktop icon** checked.
+3. **Linux Account & Desktop Integration:** Set your **Username** (lowercase), **Password** (with Show/Hide toggle — auto-scrubbed from `convert.json` after first boot), **Hostname**, **Timezone** (pre-filled from Windows), and **Keymap**, and keep **Auto-login** + **Desktop icon** checked.
 4. *(Optional)* Attach a **Post-Install Script** (`.sh`, `.bash`, `.py`, `.pl`, `.zsh`) — WinLux normalizes CRLF to LF automatically.
 5. Click **Next: Review & Install >**.
 
