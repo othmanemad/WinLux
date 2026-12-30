@@ -355,24 +355,128 @@ pub fn probe_bundle_dir(dir: &Path) -> BundleArtifacts {
     a
 }
 
+pub fn registry_file_path() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|d| PathBuf::from(d).join("WinLux").join("installed-dirs.json"))
+}
+
+pub fn register_install_dir(dir: &Path) {
+    let Some(reg_path) = registry_file_path() else {
+        return;
+    };
+    let dir_str = dir.to_string_lossy().to_string();
+    if dir_str.trim().is_empty() {
+        return;
+    }
+    let mut dirs: Vec<String> = std::fs::read_to_string(&reg_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if !dirs.iter().any(|d| d.eq_ignore_ascii_case(&dir_str)) {
+        dirs.push(dir_str);
+        if let Some(parent) = reg_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&dirs) {
+            let _ = std::fs::write(&reg_path, json);
+        }
+    }
+}
+
+pub fn unregister_install_dir(dir: &str) {
+    let Some(reg_path) = registry_file_path() else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&reg_path) else {
+        return;
+    };
+    let Ok(mut dirs) = serde_json::from_str::<Vec<String>>(&text) else {
+        return;
+    };
+    let before = dirs.len();
+    dirs.retain(|d| !d.eq_ignore_ascii_case(dir.trim()));
+    if dirs.len() != before {
+        if let Ok(json) = serde_json::to_string_pretty(&dirs) {
+            let _ = std::fs::write(&reg_path, json);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn discover_install_dirs_from_desktop_shortcuts() -> Vec<PathBuf> {
+    let script = "$d = [Environment]::GetFolderPath('Desktop'); \
+                  $ws = New-Object -ComObject WScript.Shell; \
+                  $dirs = @(); \
+                  Get-ChildItem -Path $d -Filter 'Launch *.lnk' -ErrorAction SilentlyContinue | ForEach-Object { \
+                    try { \
+                      $t = $ws.CreateShortcut($_.FullName).TargetPath; \
+                      if ($t) { $p = Split-Path -Parent $t; if ($p) { $dirs += $p } } \
+                    } catch {} \
+                  }; \
+                  $dirs | Sort-Object -Unique";
+    run_ps(script)
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 pub fn scan_installed_distros(volumes: &[VolumeInfo]) -> Vec<InstalledDistro> {
     let mut found = Vec::new();
+    let mut seen_dirs = std::collections::HashSet::<String>::new();
+
+    let mut try_load_dir = |dir: &Path, sync_to_registry: bool| {
+        let meta = dir.join("winlux-meta.json");
+        if !meta.is_file() {
+            return;
+        }
+        let Ok(txt) = std::fs::read_to_string(&meta) else {
+            return;
+        };
+        let Ok(mut info) = serde_json::from_str::<InstalledDistro>(&txt) else {
+            return;
+        };
+        if info.install_dir.trim().is_empty() {
+            info.install_dir = dir.to_string_lossy().to_string();
+        }
+        let key = info.install_dir.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if !key.is_empty() && seen_dirs.insert(key) {
+            if sync_to_registry {
+                register_install_dir(dir);
+            }
+            found.push(info);
+        }
+    };
+
     #[cfg(windows)]
     {
-        for vol in volumes {
-            let root = PathBuf::from(format!("{}:\\WinLux", vol.letter));
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                for entry in entries.flatten() {
-                    let meta = entry.path().join("winlux-meta.json");
-                    if meta.is_file() {
-                        if let Ok(txt) = std::fs::read_to_string(&meta) {
-                            if let Ok(info) = serde_json::from_str::<InstalledDistro>(&txt) {
-                                found.push(info);
-                            }
-                        }
+        // 1. Check persisted registry of custom install folders
+        if let Some(reg_path) = registry_file_path() {
+            if let Ok(txt) = std::fs::read_to_string(&reg_path) {
+                if let Ok(dirs) = serde_json::from_str::<Vec<String>>(&txt) {
+                    for d in dirs {
+                        try_load_dir(Path::new(&d), false);
                     }
                 }
             }
+        }
+
+        // 2. Check standard <Drive>:\WinLux\* and <Drive>:\WinLux\winlux-meta.json
+        for vol in volumes {
+            let root = PathBuf::from(format!("{}:\\WinLux", vol.letter));
+            try_load_dir(&root, false);
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    try_load_dir(&entry.path(), false);
+                }
+            }
+        }
+
+        // 3. Retroactively discover custom-folder installs from Desktop 'Launch *.lnk' shortcuts
+        for dir in discover_install_dirs_from_desktop_shortcuts() {
+            try_load_dir(&dir, true);
         }
     }
     #[cfg(not(windows))]
@@ -380,16 +484,10 @@ pub fn scan_installed_distros(volumes: &[VolumeInfo]) -> Vec<InstalledDistro> {
         let _ = volumes;
         if let Ok(root) = std::env::var("WINLUX_PREVIEW_ROOT") {
             let root_p = PathBuf::from(root);
+            try_load_dir(&root_p, false);
             if let Ok(entries) = std::fs::read_dir(&root_p) {
                 for entry in entries.flatten() {
-                    let meta = entry.path().join("winlux-meta.json");
-                    if meta.is_file() {
-                        if let Ok(txt) = std::fs::read_to_string(&meta) {
-                            if let Ok(info) = serde_json::from_str::<InstalledDistro>(&txt) {
-                                found.push(info);
-                            }
-                        }
-                    }
+                    try_load_dir(&entry.path(), false);
                 }
             }
         }

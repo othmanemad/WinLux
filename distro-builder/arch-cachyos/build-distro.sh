@@ -183,11 +183,15 @@ arch-chroot "$WORK_MNT" bash -euo pipefail -c '
   gpgconf --kill all || true
 '
 
+pkill -9 gpg-agent >/dev/null 2>&1 || true
+pkill -9 dirmngr >/dev/null 2>&1 || true
 sync
 sleep 1
 umount -R "$WORK_MNT" || umount -R -l "$WORK_MNT" || true
-losetup -d "$LOOP_DEV"
+losetup -d "$LOOP_DEV" || true
 LOOP_DEV=""
+sync
+sleep 1
 
 if [[ "$FS_TYPE" == "ext4" ]]; then
   e2fsck -fy "$RAW_IMG" || true

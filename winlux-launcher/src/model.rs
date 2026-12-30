@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum InstallMode {
+    #[default]
     #[serde(rename = "loop-ntfs")]
     LoopNtfs,
     #[serde(rename = "dedicated-drive")]
@@ -272,28 +273,43 @@ pub struct BundleManifest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledDistro {
+    #[serde(default)]
     pub distro_id: String,
+    #[serde(default)]
     pub distro_name: String,
     #[serde(default)]
     pub source_kind: InstallSourceKind,
     #[serde(default)]
     pub iso_path: Option<String>,
+    #[serde(default)]
     pub mode: InstallMode,
     #[serde(default)]
     pub dedicated_disk_number: Option<u32>,
+    #[serde(default)]
     pub drive_letter: String,
+    #[serde(default)]
     pub install_dir: String,
+    #[serde(default)]
     pub loop_image_path: Option<String>,
+    #[serde(default)]
     pub size_gib: u64,
+    #[serde(default)]
     pub root_fs: String,
+    #[serde(default)]
     pub efi_dir: String,
+    #[serde(default)]
     pub boot_guid: Option<String>,
+    #[serde(default)]
     pub icon_path: String,
+    #[serde(default)]
     pub launcher_cmd: String,
+    #[serde(default)]
     pub desktop_shortcut: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_install_script: Option<String>,
+    #[serde(default)]
     pub secure_boot: bool,
+    #[serde(default)]
     pub installed_at: String,
 }
 
@@ -1078,5 +1094,16 @@ mod tests {
         assert_eq!(tight.safe_max_gib, 6);
         assert_eq!(tight.slider_max_gib, 16);
         assert!(tight.insufficient_space);
+    }
+
+    #[test]
+    fn installed_distro_deserializes_with_minimal_legacy_json() {
+        let json = r#"{"distro_id":"cachyos","distro_name":"CachyOS"}"#;
+        let info: InstalledDistro = serde_json::from_str(json).expect("should deserialize");
+        assert_eq!(info.distro_id, "cachyos");
+        assert_eq!(info.distro_name, "CachyOS");
+        assert_eq!(info.mode, InstallMode::LoopNtfs);
+        assert_eq!(info.source_kind, InstallSourceKind::Bundle);
+        assert_eq!(info.size_gib, 0);
     }
 }

@@ -544,6 +544,7 @@ fn deploy_iso_inner(
         install_dir.join("winlux-meta.json"),
         serde_json::to_string_pretty(&meta)?,
     )?;
+    crate::sysprobe::register_install_dir(&install_dir);
 
     let _ = tx.send(DeployEvent::Progress {
         frac: 1.0,
@@ -782,6 +783,7 @@ fn deploy_inner(
         install_dir.join("winlux-meta.json"),
         serde_json::to_string_pretty(&meta)?,
     )?;
+    crate::sysprobe::register_install_dir(&install_dir);
 
     let _ = tx.send(DeployEvent::Progress {
         frac: 1.0,
@@ -1379,6 +1381,7 @@ pub fn uninstall_distro(info: &InstalledDistro) -> Result<String> {
             let _ = fs::remove_file(sc);
         }
         let _ = fs::remove_dir_all(&info.install_dir);
+        crate::sysprobe::unregister_install_dir(&info.install_dir);
         return Ok(format!("Uninstalled {}", info.distro_name));
     }
     #[cfg(not(windows))]
