@@ -115,12 +115,16 @@ pub fn format_eta(secs: u64) -> String {
     }
 }
 
-pub fn start_converter_download(cancel: Arc<AtomicBool>, tx: Sender<BundleDlEvent>) {
+pub fn start_converter_download(
+    cancel: Arc<AtomicBool>,
+    tx: Sender<BundleDlEvent>,
+    force_reinstall: bool,
+) {
     let dest_dir = converter_cache_dir();
     thread::spawn(move || {
         #[cfg(windows)]
         {
-            match download_converter_windows(&dest_dir, &cancel, &tx) {
+            match download_converter_windows(&dest_dir, &cancel, &tx, force_reinstall) {
                 Ok(true) => {}
                 Ok(false) => {
                     let _ = tx.send(BundleDlEvent::Cancelled);
@@ -132,7 +136,7 @@ pub fn start_converter_download(cancel: Arc<AtomicBool>, tx: Sender<BundleDlEven
         }
         #[cfg(not(windows))]
         {
-            let _ = (&dest_dir, &cancel);
+            let _ = (&dest_dir, &cancel, force_reinstall);
             let _ = tx.send(BundleDlEvent::Failed(
                 "Converter download is available on Windows live builds.".to_string(),
             ));
@@ -167,7 +171,7 @@ pub fn ensure_converter_cached_sync(
             }
         }
     });
-    let res = download_converter_windows(&dir, &cancel, &tx);
+    let res = download_converter_windows(&dir, &cancel, &tx, false);
     drop(tx);
     let _ = forward.join();
     match res? {
@@ -216,6 +220,7 @@ fn fetch_utf8_url(url: &str) -> anyhow::Result<String> {
          $req = [System.Net.HttpWebRequest]::Create('{escaped}')\n\
          $req.Method = 'GET'\n\
          $req.UserAgent = 'WinLux-ConverterDownloader'\n\
+         $req.CachePolicy = [System.Net.Cache.RequestCacheLevel]::Reload\n\
          $req.Timeout = 20000\n\
          $req.ReadWriteTimeout = 20000\n\
          $req.AllowAutoRedirect = $true\n\
@@ -611,6 +616,7 @@ fn stream_download_asset(
          $req = [System.Net.HttpWebRequest]::Create('{escaped_url}')\n\
          $req.Method = 'GET'\n\
          $req.UserAgent = 'WinLux-ConverterDownloader'\n\
+         $req.CachePolicy = [System.Net.Cache.RequestCacheLevel]::Reload\n\
          $req.Timeout = 30000\n\
          $req.ReadWriteTimeout = 60000\n\
          $req.AllowAutoRedirect = $true\n\
@@ -783,6 +789,7 @@ fn download_converter_windows(
     dest_dir: &PathBuf,
     cancel: &Arc<AtomicBool>,
     tx: &Sender<BundleDlEvent>,
+    force_reinstall: bool,
 ) -> anyhow::Result<bool> {
     use std::time::Instant;
 
@@ -801,7 +808,11 @@ fn download_converter_windows(
         current_file: CONVERTER_TAG.to_string(),
         parts_done: 0,
         parts_total: 3,
-        detail: "Connecting to WinLux Universal Converter release...".to_string(),
+        detail: if force_reinstall {
+            "Fetching latest WinLux Converter (force reinstall)...".to_string()
+        } else {
+            "Connecting to WinLux Universal Converter release...".to_string()
+        },
     }));
 
     if cancel.load(Ordering::Relaxed) {
@@ -850,7 +861,11 @@ fn download_converter_windows(
 
         let mut skip = false;
         let leftover_tmp = tmp_path_for(&target_path);
-        if leftover_tmp.is_file() {
+        if force_reinstall {
+            if leftover_tmp.is_file() {
+                let _ = remove_file_with_retry(&leftover_tmp);
+            }
+        } else if leftover_tmp.is_file() {
             let tmp_sz = std::fs::metadata(&leftover_tmp).map(|m| m.len()).unwrap_or(0);
             if exp_sz > 0 && tmp_sz == exp_sz {
                 if let Some(ref h) = exp_hash {
@@ -878,7 +893,7 @@ fn download_converter_windows(
             }
         }
 
-        if !skip && target_path.is_file() {
+        if !force_reinstall && !skip && target_path.is_file() {
             let local_sz = std::fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
             if exp_sz == 0 || local_sz == exp_sz {
                 if let Some(ref h) = exp_hash {
@@ -1000,7 +1015,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let ok = download_converter_windows(&dir, &cancel, &tx).expect("converter download failed");
+        let ok = download_converter_windows(&dir, &cancel, &tx, true).expect("converter download failed");
         assert!(ok, "converter download was cancelled");
         let mut progress_count = 0usize;
         let mut finished = false;

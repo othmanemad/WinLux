@@ -430,7 +430,7 @@ impl WinLuxApp {
         }
     }
 
-    fn trigger_converter_download(&mut self) {
+    fn trigger_converter_download(&mut self, force_reinstall: bool) {
         if self.bundle_downloading {
             return;
         }
@@ -441,7 +441,11 @@ impl WinLuxApp {
         self.bundle_downloading = true;
         self.bundle_dl_progress = 0.01;
         self.bundle_dl_summary = None;
-        self.bundle_dl_label = "Connecting to WinLux Universal ISO Converter...".to_string();
+        self.bundle_dl_label = if force_reinstall {
+            "Fetching & reinstalling latest WinLux Converter...".to_string()
+        } else {
+            "Connecting to WinLux Universal ISO Converter...".to_string()
+        };
         self.bundle_dl_stats = Some(BundleDlStats {
             stage: BundleDlStage::Connecting,
             overall_frac: 0.01,
@@ -454,7 +458,7 @@ impl WinLuxApp {
             parts_total: 3,
             detail: self.bundle_dl_label.clone(),
         });
-        start_converter_download(cancel, tx);
+        start_converter_download(cancel, tx, force_reinstall);
     }
 
     fn cancel_bundle_download(&mut self) {
@@ -1987,14 +1991,20 @@ impl WinLuxApp {
                                             self.cancel_bundle_download();
                                         }
                                     } else if conv_cached {
-                                        if ui.add(ghost_button("Re-verify Converter")).clicked() {
-                                            self.trigger_converter_download();
+                                        if ui
+                                            .add(ghost_button("Update Converter"))
+                                            .on_hover_text(
+                                                "Always fetches and reinstalls the latest WinLux Converter from GitHub",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.trigger_converter_download(true);
                                         }
                                     } else if ui
                                         .add(primary_button("Download Converter", Vec2::new(155.0, 30.0)))
                                         .clicked()
                                     {
-                                        self.trigger_converter_download();
+                                        self.trigger_converter_download(false);
                                     }
                                 });
                             });
@@ -3304,7 +3314,7 @@ impl WinLuxApp {
                             summary_row(ui, "Windows Fast Startup", fs_str);
                         });
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let check_lbl = if self.checking_update {
                             "Checking for Updates..."
                         } else {
@@ -3318,6 +3328,26 @@ impl WinLuxApp {
                             .clicked()
                         {
                             self.start_background_update_check(true);
+                        }
+                        if self.bundle_downloading {
+                            if ui.add(danger_button("Cancel Converter Update")).clicked() {
+                                self.cancel_bundle_download();
+                            }
+                        } else {
+                            let conv_lbl = if is_converter_cached() {
+                                "Update Converter"
+                            } else {
+                                "Download Converter"
+                            };
+                            if ui
+                                .add(ghost_button(conv_lbl))
+                                .on_hover_text(
+                                    "Fetches and reinstalls the latest WinLux Universal ISO Converter (SHA-256 verified)",
+                                )
+                                .clicked()
+                            {
+                                self.trigger_converter_download(true);
+                            }
                         }
                         if self.snapshot.is_windows && self.snapshot.fast_startup_enabled == Some(true)
                         {
@@ -3344,6 +3374,13 @@ impl WinLuxApp {
                             }
                         }
                     });
+                    if let Some(stats) = self.bundle_dl_stats.clone() {
+                        ui.add_space(8.0);
+                        render_bundle_download_card(ui, &stats);
+                    } else if let Some(ref sum) = self.bundle_dl_summary {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(sum).size(11.0).color(COL_SUCCESS));
+                    }
                 });
 
                 ui.add_space(10.0);
