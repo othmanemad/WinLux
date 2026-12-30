@@ -2,6 +2,8 @@ use std::sync::mpsc::Sender;
 use std::thread;
 
 #[cfg(windows)]
+const GITHUB_REPO: &str = "pittyright-sudo/WinLux";
+#[cfg(windows)]
 const LATEST_MAIN_API: &str =
     "https://api.github.com/repos/pittyright-sudo/WinLux/releases/tags/latest-main";
 #[cfg(windows)]
@@ -70,9 +72,7 @@ pub fn normalize_digest_hex(digest: &str) -> Option<String> {
 }
 
 pub fn parse_semver(tag_or_ver: &str) -> Option<(u64, u64, u64)> {
-    let s = tag_or_ver
-        .trim()
-        .trim_start_matches(['v', 'V']);
+    let s = tag_or_ver.trim().trim_start_matches(['v', 'V']);
     let mut parts = s.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -95,7 +95,7 @@ pub fn is_remote_newer(
     remote_hash: Option<&str>,
 ) -> bool {
     if let Some(rh) = remote_hash {
-        if rh.eq_ignore_ascii_case(cur_hash) {
+        if !cur_hash.is_empty() && rh.eq_ignore_ascii_case(cur_hash) {
             return false;
         }
     }
@@ -159,6 +159,7 @@ pub fn start_manual_update(tx: Sender<UpdateEvent>) {
 }
 
 #[cfg(windows)]
+#[derive(Debug, Clone)]
 struct ReleaseCandidate {
     tag: String,
     version: Option<String>,
@@ -205,8 +206,21 @@ fn fetch_url_utf8(url: &str) -> anyhow::Result<String> {
     run_ps(&format!(
         "$ErrorActionPreference = 'Stop'\n\
          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
-         $r = Invoke-WebRequest -Uri '{escaped}' -Headers @{{ 'User-Agent' = 'WinLux-Updater' }} -UseBasicParsing -TimeoutSec 20\n\
-         if ($r.Content -is [byte[]]) {{ [System.Text.Encoding]::UTF8.GetString($r.Content) }} else {{ [string]$r.Content }}"
+         $req = [System.Net.HttpWebRequest]::Create('{escaped}')\n\
+         $req.Method = 'GET'\n\
+         $req.UserAgent = 'WinLux-Updater'\n\
+         $req.Timeout = 15000\n\
+         $req.ReadWriteTimeout = 15000\n\
+         $req.AllowAutoRedirect = $true\n\
+         $resp = $null; $sr = $null\n\
+         try {{\n\
+           $resp = $req.GetResponse()\n\
+           $sr = [System.IO.StreamReader]::new($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)\n\
+           $sr.ReadToEnd()\n\
+         }} finally {{\n\
+           if ($sr) {{ $sr.Dispose() }}\n\
+           if ($resp) {{ $resp.Close() }}\n\
+         }}"
     ))
 }
 
@@ -223,7 +237,146 @@ fn file_sha256_lower(path: &std::path::Path) -> anyhow::Result<String> {
 }
 
 #[cfg(windows)]
-fn fetch_release_candidate(api_url: &str) -> Option<ReleaseCandidate> {
+fn choose_best_candidate(
+    stable: Option<ReleaseCandidate>,
+    rolling: Option<ReleaseCandidate>,
+) -> Option<ReleaseCandidate> {
+    match (stable, rolling) {
+        (Some(s), Some(r)) => {
+            let s_sem = s.version.as_deref().and_then(parse_semver);
+            let r_sem = r.version.as_deref().and_then(parse_semver);
+            match (s_sem, r_sem) {
+                (Some(ss), Some(rs)) if ss > rs => Some(s),
+                (Some(_), None) => Some(s),
+                _ => Some(r),
+            }
+        }
+        (Some(s), None) => Some(s),
+        (None, Some(r)) => Some(r),
+        (None, None) => None,
+    }
+}
+
+#[cfg(windows)]
+fn probe_cdn_candidates(current_exe: &std::path::Path) -> anyhow::Result<(String, Option<ReleaseCandidate>)> {
+    let escaped_exe = current_exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
+         function Get-Utf8Url([string]$u) {{\n\
+           $resp = $null; $sr = $null\n\
+           try {{\n\
+             $req = [System.Net.HttpWebRequest]::Create($u)\n\
+             $req.Method = 'GET'\n\
+             $req.UserAgent = 'WinLux-Updater'\n\
+             $req.Timeout = 15000\n\
+             $req.ReadWriteTimeout = 15000\n\
+             $req.AllowAutoRedirect = $true\n\
+             $resp = $req.GetResponse()\n\
+             $sr = [System.IO.StreamReader]::new($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)\n\
+             return $sr.ReadToEnd()\n\
+           }} catch {{\n\
+             return ''\n\
+           }} finally {{\n\
+             if ($sr) {{ $sr.Dispose() }}\n\
+             if ($resp) {{ $resp.Close() }}\n\
+           }}\n\
+         }}\n\
+         $curHash = (Get-FileHash -Algorithm SHA256 -Path '{escaped_exe}').Hash.ToLower()\n\
+         $stableTag = ''\n\
+         $resp = $null\n\
+         try {{\n\
+           $req = [System.Net.HttpWebRequest]::Create('https://github.com/{GITHUB_REPO}/releases/latest')\n\
+           $req.Method = 'HEAD'\n\
+           $req.UserAgent = 'WinLux-Updater'\n\
+           $req.Timeout = 15000\n\
+           $req.AllowAutoRedirect = $true\n\
+           $resp = $req.GetResponse()\n\
+           $finalUri = $resp.ResponseUri.AbsoluteUri\n\
+           if ($finalUri -match '/releases/tag/([^/?#]+)$') {{ $stableTag = $Matches[1] }}\n\
+         }} catch {{ }} finally {{\n\
+           if ($resp) {{ $resp.Close() }}\n\
+         }}\n\
+         $stableSums = ''\n\
+         if ($stableTag -ne '') {{\n\
+           $stableSums = Get-Utf8Url ('https://github.com/{GITHUB_REPO}/releases/download/' + $stableTag + '/SHA256SUMS.txt')\n\
+         }}\n\
+         $rollingInfo = Get-Utf8Url 'https://github.com/{GITHUB_REPO}/releases/download/latest-main/BUILD_INFO.json'\n\
+         $rollingSums = Get-Utf8Url 'https://github.com/{GITHUB_REPO}/releases/download/latest-main/SHA256SUMS.txt'\n\
+         [PSCustomObject]@{{\n\
+           currentHash = $curHash\n\
+           stableTag = $stableTag\n\
+           stableSums = $stableSums\n\
+           rollingInfo = $rollingInfo\n\
+           rollingSums = $rollingSums\n\
+         }} | ConvertTo-Json -Compress"
+    );
+
+    let json_out = run_ps(&script)?;
+    let val: serde_json::Value = serde_json::from_str(&json_out)
+        .map_err(|e| anyhow::anyhow!("Invalid CDN updater response: {e}"))?;
+
+    let current_hash = val["currentHash"].as_str().unwrap_or("").trim().to_string();
+    let stable_tag = val["stableTag"].as_str().unwrap_or("").trim().to_string();
+    let stable_sums = val["stableSums"].as_str().unwrap_or("");
+    let rolling_info = val["rollingInfo"].as_str().unwrap_or("");
+    let rolling_sums = val["rollingSums"].as_str().unwrap_or("");
+
+    let stable = if !stable_tag.is_empty() && !stable_sums.trim().is_empty() {
+        let exe_url = format!(
+            "https://github.com/{GITHUB_REPO}/releases/download/{stable_tag}/WinLux.exe"
+        );
+        let sums_url = format!(
+            "https://github.com/{GITHUB_REPO}/releases/download/{stable_tag}/SHA256SUMS.txt"
+        );
+        Some(ReleaseCandidate {
+            version: parse_semver(&stable_tag).map(|(a, b, c)| format!("{a}.{b}.{c}")),
+            commit: None,
+            exe_hash: parse_sha256_for_asset(stable_sums, "WinLux.exe"),
+            tag: stable_tag,
+            exe_url,
+            sums_url,
+        })
+    } else {
+        None
+    };
+
+    let rolling = if !rolling_sums.trim().is_empty() || !rolling_info.trim().is_empty() {
+        let mut version = None;
+        let mut commit = None;
+        if let Ok(info_val) = serde_json::from_str::<serde_json::Value>(rolling_info) {
+            if let Some(v) = info_val["version"].as_str().map(str::trim) {
+                if !v.is_empty() {
+                    version = Some(v.to_string());
+                }
+            }
+            if let Some(c) = info_val["commit"].as_str().map(str::trim) {
+                if !c.is_empty() {
+                    commit = Some(c.to_string());
+                }
+            }
+        }
+        Some(ReleaseCandidate {
+            tag: "latest-main".to_string(),
+            version,
+            commit,
+            exe_url: format!(
+                "https://github.com/{GITHUB_REPO}/releases/download/latest-main/WinLux.exe"
+            ),
+            exe_hash: parse_sha256_for_asset(rolling_sums, "WinLux.exe"),
+            sums_url: format!(
+                "https://github.com/{GITHUB_REPO}/releases/download/latest-main/SHA256SUMS.txt"
+            ),
+        })
+    } else {
+        None
+    };
+
+    Ok((current_hash, choose_best_candidate(stable, rolling)))
+}
+
+#[cfg(windows)]
+fn fetch_api_release_candidate(api_url: &str) -> Option<ReleaseCandidate> {
     let escaped = api_url.replace('\'', "''");
     let meta_json = run_ps(&format!(
         "$ErrorActionPreference = 'Stop'\n\
@@ -292,24 +445,142 @@ fn fetch_release_candidate(api_url: &str) -> Option<ReleaseCandidate> {
 }
 
 #[cfg(windows)]
-fn fetch_best_release_candidate() -> anyhow::Result<ReleaseCandidate> {
-    let stable = fetch_release_candidate(LATEST_STABLE_API);
-    let rolling = fetch_release_candidate(LATEST_MAIN_API);
+fn fetch_current_and_best_candidate(
+    current_exe: &std::path::Path,
+) -> anyhow::Result<(String, ReleaseCandidate)> {
+    // Fast CDN-direct single-process probe (0 GitHub REST API calls, no rate limit).
+    if let Ok((cur_hash, Some(cand))) = probe_cdn_candidates(current_exe) {
+        if !cur_hash.is_empty() {
+            return Ok((cur_hash, cand));
+        }
+    }
 
-    match (stable, rolling) {
-        (Some(s), Some(r)) => {
-            let s_sem = s.version.as_deref().and_then(parse_semver);
-            let r_sem = r.version.as_deref().and_then(parse_semver);
-            match (s_sem, r_sem) {
-                (Some(ss), Some(rs)) if ss > rs => Ok(s),
-                (Some(_), None) => Ok(s),
-                _ => Ok(r),
+    // Fallback to GitHub REST API if direct CDN lookup failed.
+    let stable = fetch_api_release_candidate(LATEST_STABLE_API);
+    let rolling = fetch_api_release_candidate(LATEST_MAIN_API);
+    let cand = choose_best_candidate(stable, rolling)
+        .ok_or_else(|| anyhow::anyhow!("Could not reach GitHub Releases for WinLux updates."))?;
+    let cur_hash = file_sha256_lower(current_exe)?;
+    Ok((cur_hash, cand))
+}
+
+#[cfg(windows)]
+fn stream_download_exe(
+    url: &str,
+    out_path: &std::path::Path,
+    label: &str,
+    tx: &Sender<UpdateEvent>,
+) -> anyhow::Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let escaped_url = url.replace('\'', "''");
+    let escaped_out = out_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
+         $req = [System.Net.HttpWebRequest]::Create('{escaped_url}')\n\
+         $req.Method = 'GET'\n\
+         $req.UserAgent = 'WinLux-Updater'\n\
+         $req.Timeout = 30000\n\
+         $req.ReadWriteTimeout = 30000\n\
+         $req.AllowAutoRedirect = $true\n\
+         $resp = $null; $in = $null; $out = $null\n\
+         try {{\n\
+           $resp = $req.GetResponse()\n\
+           $total = [int64]$resp.ContentLength\n\
+           $in = $resp.GetResponseStream()\n\
+           $out = [System.IO.File]::Create('{escaped_out}')\n\
+           $buf = New-Object byte[] 262144\n\
+           $written = [int64]0\n\
+           $sw = [System.Diagnostics.Stopwatch]::StartNew()\n\
+           $lastEmit = [int64]-150\n\
+           while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {{\n\
+             $out.Write($buf, 0, $n)\n\
+             $written += $n\n\
+             $ms = $sw.ElapsedMilliseconds\n\
+             if (($ms - $lastEmit) -ge 120) {{\n\
+               $lastEmit = $ms\n\
+               [Console]::Out.WriteLine(\"PROGRESS:${{written}}:${{total}}\")\n\
+               [Console]::Out.Flush()\n\
+             }}\n\
+           }}\n\
+           [Console]::Out.WriteLine(\"PROGRESS:${{written}}:${{total}}\")\n\
+           [Console]::Out.Flush()\n\
+         }} finally {{\n\
+           if ($out) {{ $out.Dispose() }}\n\
+           if ($in) {{ $in.Dispose() }}\n\
+           if ($resp) {{ $resp.Close() }}\n\
+         }}"
+    );
+
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("Failed to launch update downloader: {e}"))?;
+
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut s = String::new();
+            let _ = err.read_to_string(&mut s);
+            s
+        })
+    });
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(rest) = line.trim().strip_prefix("PROGRESS:") {
+                let mut parts = rest.split(':');
+                let written = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                let total = parts.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                if total > 0 {
+                    let pct = ((written as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                    let w_mb = written as f64 / (1024.0 * 1024.0);
+                    let t_mb = total as f64 / (1024.0 * 1024.0);
+                    let _ = tx.send(UpdateEvent::Status(format!(
+                        "Downloading {label} ({w_mb:.1} / {t_mb:.1} MiB • {pct:.0}%)..."
+                    )));
+                } else {
+                    let w_mb = written as f64 / (1024.0 * 1024.0);
+                    let _ = tx.send(UpdateEvent::Status(format!(
+                        "Downloading {label} ({w_mb:.1} MiB)..."
+                    )));
+                }
             }
         }
-        (Some(s), None) => Ok(s),
-        (None, Some(r)) => Ok(r),
-        (None, None) => anyhow::bail!("Could not reach GitHub Releases API for WinLux updates."),
     }
+
+    let status = child
+        .wait()
+        .map_err(|e| anyhow::anyhow!("Failed waiting for update downloader: {e}"))?;
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let _ = std::fs::remove_file(out_path);
+        let detail = stderr.trim();
+        anyhow::bail!(
+            "{}",
+            if detail.is_empty() {
+                "Update download failed."
+            } else {
+                detail
+            }
+        );
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -330,10 +601,9 @@ fn display_tag_for(c: &ReleaseCandidate) -> String {
 
 #[cfg(windows)]
 fn run_windows_update_check(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
-    let cand = fetch_best_release_candidate()?;
     let current_exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("Cannot locate running executable: {e}"))?;
-    let current_hash = file_sha256_lower(&current_exe)?;
+    let (current_hash, cand) = fetch_current_and_best_candidate(&current_exe)?;
     let label = display_tag_for(&cand);
 
     if is_remote_newer(
@@ -359,11 +629,10 @@ fn run_windows_update(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
         "Checking latest GitHub build...".to_string(),
     ));
 
-    let cand = fetch_best_release_candidate()?;
-    let label = display_tag_for(&cand);
     let current_exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("Cannot locate running executable: {e}"))?;
-    let current_hash = file_sha256_lower(&current_exe)?;
+    let (current_hash, cand) = fetch_current_and_best_candidate(&current_exe)?;
+    let label = display_tag_for(&cand);
 
     let mut expected_hash = cand.exe_hash.clone();
     if expected_hash.is_none() && !cand.sums_url.is_empty() {
@@ -396,13 +665,7 @@ fn run_windows_update(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&new_exe);
     }
 
-    let escaped_exe_url = cand.exe_url.replace('\'', "''");
-    let escaped_new = new_exe.to_string_lossy().replace('\'', "''");
-    run_ps(&format!(
-        "$ErrorActionPreference = 'Stop'\n\
-         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
-         Invoke-WebRequest -Uri '{escaped_exe_url}' -OutFile '{escaped_new}' -Headers @{{ 'User-Agent' = 'WinLux-Updater' }} -UseBasicParsing -TimeoutSec 120"
-    ))?;
+    stream_download_exe(&cand.exe_url, &new_exe, &label, tx)?;
 
     let _ = tx.send(UpdateEvent::Status("Verifying SHA-256...".to_string()));
     let new_hash = file_sha256_lower(&new_exe)?;

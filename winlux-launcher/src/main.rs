@@ -5,7 +5,10 @@ mod model;
 mod sysprobe;
 mod updater;
 
-use bundle_dl::{official_bundle_tag, start_official_bundle_download, BundleDlEvent};
+use bundle_dl::{
+    approximate_bundle_size_label, format_bytes, format_eta, format_speed, official_bundle_tag,
+    start_official_bundle_download, BundleDlEvent, BundleDlStage, BundleDlStats,
+};
 use catalog::{load_catalog, winlux_logo_png_bytes, DistroEntry};
 use deploy::{
     deploy_distro, deploy_iso_distro, launch_distro, repair_desktop_shortcut, uninstall_distro,
@@ -21,7 +24,9 @@ use model::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use sysprobe::{
     disable_fast_startup, probe_bundle_dir, probe_iso_file, probe_system, BundleArtifacts,
     SystemSnapshot,
@@ -96,9 +101,12 @@ struct WinLuxApp {
     official_bundle_dl_dir: String,
     use_official_bundle_tab: bool,
     bundle_dl_rx: Option<Receiver<BundleDlEvent>>,
+    bundle_dl_cancel: Option<Arc<AtomicBool>>,
     bundle_downloading: bool,
     bundle_dl_progress: f32,
     bundle_dl_label: String,
+    bundle_dl_stats: Option<BundleDlStats>,
+    bundle_dl_summary: Option<String>,
     custom_grub_efi_input: String,
     artifacts: BundleArtifacts,
     iso_info: IsoProbeInfo,
@@ -190,9 +198,12 @@ impl WinLuxApp {
             official_bundle_dl_dir: String::new(),
             use_official_bundle_tab: true,
             bundle_dl_rx: None,
+            bundle_dl_cancel: None,
             bundle_downloading: false,
             bundle_dl_progress: 0.0,
             bundle_dl_label: String::new(),
+            bundle_dl_stats: None,
+            bundle_dl_summary: None,
             custom_grub_efi_input: String::new(),
             artifacts: BundleArtifacts::default(),
             iso_info,
@@ -242,6 +253,10 @@ impl WinLuxApp {
         if official_bundle_tag(&e.id).is_some() {
             self.state.source_kind = InstallSourceKind::Bundle;
             self.use_official_bundle_tab = true;
+            if !self.bundle_downloading {
+                self.bundle_dl_stats = None;
+                self.bundle_dl_summary = None;
+            }
             let dl_root = self.official_bundle_dl_dir.trim();
             if !dl_root.is_empty() {
                 let cand = PathBuf::from(dl_root).join(&e.id);
@@ -263,6 +278,10 @@ impl WinLuxApp {
         } else if self.use_official_bundle_tab {
             self.state.source_kind = InstallSourceKind::Iso;
             self.use_official_bundle_tab = false;
+            if !self.bundle_downloading {
+                self.bundle_dl_stats = None;
+                self.bundle_dl_summary = None;
+            }
             self.bundle_dl_label.clear();
         }
     }
@@ -446,17 +465,42 @@ impl WinLuxApp {
         }
         let dir_str = self.official_bundle_dl_dir.trim();
         if dir_str.is_empty() {
-            self.set_toast(ToastKind::Warning, "Choose a download folder first.");
+            self.set_toast(ToastKind::Warning, "Choose a download location first.");
             return;
         }
         let distro_id = self.state.distro_id.clone();
         let dest = PathBuf::from(dir_str).join(&distro_id);
+        let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         self.bundle_dl_rx = Some(rx);
+        self.bundle_dl_cancel = Some(Arc::clone(&cancel));
         self.bundle_downloading = true;
-        self.bundle_dl_progress = 0.02;
-        self.bundle_dl_label = format!("Starting {distro_id} persistent bundle download...");
-        start_official_bundle_download(distro_id, dest, tx);
+        self.bundle_dl_progress = 0.01;
+        self.bundle_dl_summary = None;
+        self.bundle_dl_label = format!("Connecting to official {distro_id} bundle...");
+        self.bundle_dl_stats = Some(BundleDlStats {
+            stage: BundleDlStage::Connecting,
+            overall_frac: 0.01,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_bps: 0.0,
+            eta_secs: None,
+            current_file: distro_id.clone(),
+            parts_done: 0,
+            parts_total: 0,
+            detail: self.bundle_dl_label.clone(),
+        });
+        start_official_bundle_download(distro_id, dest, cancel, tx);
+    }
+
+    fn cancel_bundle_download(&mut self) {
+        if let Some(ref flag) = self.bundle_dl_cancel {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.bundle_dl_label = "Cancelling download...".to_string();
+        if let Some(ref mut st) = self.bundle_dl_stats {
+            st.detail = "Cancelling download...".to_string();
+        }
     }
 
     fn poll_bundle_download(&mut self) {
@@ -469,15 +513,27 @@ impl WinLuxApp {
         let mut done = false;
         for ev in events {
             match ev {
-                BundleDlEvent::Progress { frac, label } => {
-                    self.bundle_dl_progress = frac;
-                    self.bundle_dl_label = label;
+                BundleDlEvent::Progress(stats) => {
+                    self.bundle_dl_progress = stats.overall_frac;
+                    self.bundle_dl_label = stats.detail.clone();
+                    self.bundle_dl_stats = Some(stats);
                 }
-                BundleDlEvent::Finished { dir } => {
+                BundleDlEvent::Finished {
+                    dir,
+                    total_bytes,
+                    elapsed_secs,
+                } => {
                     self.bundle_dir_input = dir.to_string_lossy().to_string();
                     self.artifacts = probe_bundle_dir(&dir);
                     self.bundle_dl_progress = 1.0;
                     self.bundle_dl_label = "Bundle downloaded and verified!".to_string();
+                    self.bundle_dl_summary = Some(format!(
+                        "Verified {} in {}  •  Saved to {}",
+                        format_bytes(total_bytes),
+                        format_eta(elapsed_secs.round().max(1.0) as u64),
+                        dir.display()
+                    ));
+                    self.bundle_dl_stats = None;
                     self.set_toast(
                         ToastKind::Success,
                         format!("Downloaded and verified {} bundle.", self.state.distro_name),
@@ -485,8 +541,18 @@ impl WinLuxApp {
                     self.bundle_downloading = false;
                     done = true;
                 }
+                BundleDlEvent::Cancelled => {
+                    self.bundle_dl_progress = 0.0;
+                    self.bundle_dl_label.clear();
+                    self.bundle_dl_stats = None;
+                    self.bundle_dl_summary = None;
+                    self.set_toast(ToastKind::Info, "Bundle download cancelled.");
+                    self.bundle_downloading = false;
+                    done = true;
+                }
                 BundleDlEvent::Failed(msg) => {
                     self.bundle_dl_label = "Download failed".to_string();
+                    self.bundle_dl_stats = None;
                     self.set_toast(ToastKind::Error, format!("Bundle download: {msg}"));
                     self.bundle_downloading = false;
                     done = true;
@@ -495,6 +561,7 @@ impl WinLuxApp {
         }
         if done {
             self.bundle_dl_rx = None;
+            self.bundle_dl_cancel = None;
         }
     }
 
@@ -1824,17 +1891,29 @@ impl WinLuxApp {
                         );
                         let workflow_url =
                             "https://github.com/pittyright-sudo/WinLux/blob/main/.github/workflows/build-bundles.yml";
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "Auto-selected official 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots. Just pick a download location below.",
-                                    self.state.distro_name
-                                ))
-                                .size(11.5)
-                                .color(COL_MUTED),
-                            )
-                            .wrap(),
-                        );
+                        let approx_sz = approximate_bundle_size_label(&self.state.distro_id);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "Auto-selected official 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots.",
+                                        self.state.distro_name
+                                    ))
+                                    .size(11.5)
+                                    .color(COL_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            if !approx_sz.is_empty() {
+                                pill_badge(
+                                    ui,
+                                    &format!("Approx. download: {approx_sz}"),
+                                    COL_PRIMARY,
+                                    COL_PRIMARY_BG,
+                                    false,
+                                );
+                            }
+                        });
                         ui.add_space(4.0);
                         egui::Frame::new()
                             .fill(COL_ELEVATED)
@@ -1920,36 +1999,93 @@ impl WinLuxApp {
                                     }
                                 }
                             }
-                            let can_dl = !self.bundle_downloading
-                                && !self.official_bundle_dl_dir.trim().is_empty();
-                            if ui
-                                .add_enabled(
-                                    can_dl,
-                                    primary_button(
-                                        if self.bundle_downloading {
-                                            "Downloading..."
-                                        } else {
-                                            "Download Bundle"
-                                        },
-                                        Vec2::new(138.0, 30.0),
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                self.trigger_bundle_download();
+                            if self.bundle_downloading {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Cancel Download")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(COL_DANGER_BG)
+                                        .stroke(Stroke::new(1.0_f32, COL_DANGER))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .min_size(Vec2::new(138.0, 30.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.cancel_bundle_download();
+                                }
+                            } else {
+                                let can_dl = !self.official_bundle_dl_dir.trim().is_empty();
+                                let btn_lbl = if self.artifacts.is_ready() {
+                                    "Re-verify Bundle"
+                                } else {
+                                    "Download Bundle"
+                                };
+                                if ui
+                                    .add_enabled(
+                                        can_dl,
+                                        primary_button(btn_lbl, Vec2::new(138.0, 30.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.trigger_bundle_download();
+                                }
                             }
                         });
-                        if self.bundle_downloading || !self.bundle_dl_label.is_empty() {
+                        if let Some(stats) = self.bundle_dl_stats.clone() {
+                            ui.add_space(8.0);
+                            render_bundle_download_card(ui, &stats);
+                        } else if self.artifacts.is_ready() {
+                            ui.add_space(8.0);
+                            let summary_txt = self.bundle_dl_summary.clone().unwrap_or_else(|| {
+                                if !self.bundle_dir_input.is_empty() {
+                                    format!("Loaded verified bundle from {}", self.bundle_dir_input)
+                                } else {
+                                    "Verified bundle ready.".to_string()
+                                }
+                            });
+                            egui::Frame::new()
+                                .fill(COL_SUCCESS_BG)
+                                .stroke(Stroke::new(1.0_f32, COL_SUCCESS.gamma_multiply(0.85)))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        paint_dot(ui, COL_SUCCESS, 3.8);
+                                        ui.label(
+                                            RichText::new("Bundle Verified & Ready")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(COL_SUCCESS),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new("Click 'Next: Storage & Options >'")
+                                                        .size(10.5)
+                                                        .color(COL_TEXT),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(summary_txt).size(10.5).color(COL_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        } else if !self.bundle_dl_label.is_empty() {
                             ui.add_space(6.0);
-                            ui.add(
-                                egui::ProgressBar::new(self.bundle_dl_progress)
-                                    .desired_height(16.0)
-                                    .fill(COL_PRIMARY)
-                                    .text(
-                                        RichText::new(&self.bundle_dl_label)
-                                            .size(10.5)
-                                            .color(Color32::WHITE),
-                                    ),
+                            ui.label(
+                                RichText::new(&self.bundle_dl_label)
+                                    .size(11.0)
+                                    .color(COL_DANGER),
                             );
                         }
                         ui.add_space(6.0);
@@ -3741,6 +3877,148 @@ fn status_pill(ui: &mut egui::Ui, label: &str, ok: bool) {
         (COL_MUTED, COL_ELEVATED)
     };
     pill_badge(ui, label, fg, bg, true);
+}
+
+fn render_bundle_download_card(ui: &mut egui::Ui, stats: &BundleDlStats) {
+    let accent = if stats.stage == BundleDlStage::Ready {
+        COL_SUCCESS
+    } else {
+        COL_PRIMARY
+    };
+    let frac = stats.overall_frac.clamp(0.0, 1.0);
+    let pct = frac * 100.0;
+
+    egui::Frame::new()
+        .fill(COL_ELEVATED)
+        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.8)))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            // Row 1: 3-stage pipeline + percentage
+            ui.horizontal(|ui| {
+                let stage_idx = match stats.stage {
+                    BundleDlStage::Connecting | BundleDlStage::Downloading => 0,
+                    BundleDlStage::Reassembling => 1,
+                    BundleDlStage::Verifying => 2,
+                    BundleDlStage::Ready => 3,
+                };
+                for (i, label) in ["1. Download", "2. Assemble", "3. Verify SHA-256"]
+                    .iter()
+                    .enumerate()
+                {
+                    let (dot_col, txt_col) = if i < stage_idx {
+                        (COL_SUCCESS, COL_TEXT)
+                    } else if i == stage_idx {
+                        (COL_PRIMARY, Color32::WHITE)
+                    } else {
+                        (COL_DIM, COL_DIM)
+                    };
+                    paint_dot(ui, dot_col, 3.0);
+                    ui.label(RichText::new(*label).size(10.5).strong().color(txt_col));
+                    if i < 2 {
+                        ui.label(RichText::new("•").size(10.0).color(COL_DIM));
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{pct:.1}%"))
+                            .size(12.5)
+                            .strong()
+                            .color(accent),
+                    );
+                });
+            });
+
+            ui.add_space(7.0);
+
+            // Row 2: Custom vector progress bar (22 px tall)
+            let bar_w = ui.available_width();
+            let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 22.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(7), COL_BLACK);
+            let fill_w = (bar_rect.width() * frac).max(if frac > 0.0 { 8.0 } else { 0.0 });
+            if fill_w > 0.0 {
+                let fill_rect = egui::Rect::from_min_size(
+                    bar_rect.min,
+                    Vec2::new(fill_w.min(bar_rect.width()), bar_rect.height()),
+                );
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(7), accent.gamma_multiply(0.85));
+            }
+            ui.painter().rect_stroke(
+                bar_rect,
+                CornerRadius::same(7),
+                Stroke::new(1.0_f32, COL_BORDER_STRONG),
+                egui::StrokeKind::Inside,
+            );
+            let bar_label = if stats.parts_total > 1
+                && stats.stage == BundleDlStage::Downloading
+            {
+                format!(
+                    "{}  ({}/{})",
+                    stats.current_file,
+                    (stats.parts_done + 1).min(stats.parts_total),
+                    stats.parts_total
+                )
+            } else {
+                stats.detail.clone()
+            };
+            ui.painter().text(
+                bar_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                bar_label,
+                egui::FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+
+            ui.add_space(7.0);
+
+            // Row 3: Live telemetry (Downloaded / Speed / ETA)
+            let size_text = if stats.total_bytes > 0 {
+                format!(
+                    "{} / {}",
+                    format_bytes(stats.downloaded_bytes),
+                    format_bytes(stats.total_bytes)
+                )
+            } else if stats.downloaded_bytes > 0 {
+                format_bytes(stats.downloaded_bytes)
+            } else {
+                "Measuring...".to_string()
+            };
+            let size_label = match stats.stage {
+                BundleDlStage::Reassembling => "Assembled:",
+                BundleDlStage::Verifying => "Verified:",
+                _ => "Downloaded:",
+            };
+            let eta_text = match stats.eta_secs {
+                Some(s) => format!("ETA {}", format_eta(s)),
+                None if stats.stage == BundleDlStage::Connecting => "Connecting...".to_string(),
+                None => "Calculating...".to_string(),
+            };
+
+            ui.columns(3, |cols| {
+                cols[0].horizontal(|ui| {
+                    ui.label(RichText::new(size_label).size(10.5).color(COL_MUTED));
+                    ui.label(RichText::new(size_text).size(10.5).strong().color(COL_TEXT));
+                });
+                cols[1].with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Speed:").size(10.5).color(COL_MUTED));
+                        ui.label(
+                            RichText::new(format_speed(stats.speed_bps))
+                                .size(10.5)
+                                .strong()
+                                .color(COL_TEXT),
+                        );
+                    });
+                });
+                cols[2].with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(eta_text).size(10.5).strong().color(accent));
+                });
+            });
+        });
 }
 
 fn health_row(ui: &mut egui::Ui, label: &str, val: &str, val_col: Color32) {
