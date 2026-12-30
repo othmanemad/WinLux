@@ -20,6 +20,7 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ## Features
 
+- **Startup Install Mode Guide & Quick Update Check (v0.10.0):** Shows a closeable welcome box on launch clearly explaining when to pick a **Persistent Bundle (`.img.zst`)** vs. an **ISO Image (`.iso`)**, links directly to our [distro-builder guide](https://github.com/pittyright-sudo/WinLux/tree/main/distro-builder) for building custom persistent bundles, and adds an always-visible **`Check for updates`** button beside the version tag at the bottom-left.
 - **Persistent-Install Banner & Clear Download UX (v0.9.0):** Clear guidance banner on the **Install a Linux Distro** page explaining to choose **Official Persistent Bundle** for permanent sessions where all files and folders stay saved across logins, plus the renamed **`Download location`** picker with source-verification links.
 - **Smart Update-Available Button (v0.9.0):** Silently checks on startup (read-only SHA-256 comparison) and shows the bottom-left **`Update Available`** button with a custom vector arrow icon **only** when a newer build is available — still strictly user-triggered, plus a manual **Check for Updates** button in **Settings & Tools**.
 - **Official Persistent Bundles (v0.8.0):** One-click in-app download & SHA-256 verification for **100% persistent** `.img.zst` loop installs (**CachyOS**, **Ubuntu 24.04 LTS**, **Fedora 41**, **Nobara 41**, and **Bazzite**) — all files, apps, drivers, and updates save permanently across reboots.

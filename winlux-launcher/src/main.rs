@@ -121,6 +121,7 @@ struct WinLuxApp {
     manual_update_check: bool,
     update_available: Option<String>,
     update_status: String,
+    show_startup_guide: bool,
 }
 
 impl WinLuxApp {
@@ -214,6 +215,7 @@ impl WinLuxApp {
             manual_update_check: false,
             update_available: None,
             update_status: String::new(),
+            show_startup_guide: true,
         };
         app.start_background_update_check(false);
         app
@@ -540,7 +542,7 @@ impl WinLuxApp {
                         self.set_toast(
                             ToastKind::Info,
                             format!(
-                                "New update available ({tag})! Click Update WinLux at the bottom-left."
+                                "New update available ({tag})! Click Update Available ({tag}) at the bottom-left."
                             ),
                         );
                     }
@@ -677,19 +679,47 @@ impl WinLuxApp {
         // Bottom System Health Card + conditional Update WinLux button (only shown when update is available or updating)
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(2.0);
-            let ver_line = if !self.update_status.is_empty() {
-                self.update_status.clone()
-            } else {
-                format!("v{APP_VERSION} • {APP_GIT_SHA}")
-            };
-            ui.add(
-                egui::Label::new(
-                    RichText::new(ver_line)
-                        .size(10.5)
-                        .color(if self.updating { COL_PRIMARY } else { COL_DIM }),
-                )
-                .wrap(),
-            );
+            ui.horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new(format!("v{APP_VERSION} • {APP_GIT_SHA}"))
+                        .size(9.5)
+                        .color(COL_DIM),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let busy = self.checking_update || self.updating;
+                    let btn_text = if self.checking_update {
+                        "Checking..."
+                    } else {
+                        "Check for updates"
+                    };
+                    let btn_fg = if busy { COL_MUTED } else { COL_TEXT };
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+                        let btn = egui::Button::new(
+                            RichText::new(btn_text).size(9.5).color(btn_fg),
+                        )
+                        .fill(COL_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(5));
+                        if ui.add_enabled(!busy, btn).clicked() {
+                            self.start_background_update_check(true);
+                        }
+                    });
+                });
+            });
+            if !self.update_status.is_empty() {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&self.update_status)
+                            .size(10.0)
+                            .color(if self.updating { COL_PRIMARY } else { COL_MUTED }),
+                    )
+                    .wrap(),
+                );
+            }
             if self.update_available.is_some() || self.updating {
                 ui.add_space(4.0);
                 let fill = if self.updating {
@@ -3450,6 +3480,215 @@ impl eframe::App for WinLuxApp {
                     NavTab::Uninstall => self.render_uninstall_section(ui),
                     NavTab::Settings => self.render_settings(ui),
                 }
+            });
+
+        if self.show_startup_guide {
+            self.render_startup_guide_modal(ctx);
+        }
+    }
+}
+
+impl WinLuxApp {
+    fn render_startup_guide_modal(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_startup_guide = false;
+            return;
+        }
+
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("winlux_startup_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(Pos2::ZERO)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(190));
+            });
+
+        const BUILDER_URL: &str = "https://github.com/pittyright-sudo/WinLux/tree/main/distro-builder";
+
+        egui::Window::new("winlux_startup_guide")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(540.0, 0.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(COL_SURFACE)
+                    .stroke(Stroke::new(1.2_f32, COL_PRIMARY))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(500.0);
+
+                    // Header row
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = &self.logo_tex {
+                            ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(28.0)));
+                            ui.add_space(4.0);
+                        }
+                        ui.label(
+                            RichText::new("Welcome to WinLux — Choosing an Install Mode")
+                                .size(15.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (cr, cresp) = ui.allocate_exact_size(
+                                Vec2::splat(26.0),
+                                egui::Sense::click(),
+                            );
+                            let cbg = if cresp.hovered() {
+                                COL_HOVER
+                            } else {
+                                COL_ELEVATED
+                            };
+                            let cfg = if cresp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                COL_MUTED
+                            };
+                            ui.painter().rect_filled(cr, CornerRadius::same(6), cbg);
+                            ui.painter().rect_stroke(
+                                cr,
+                                CornerRadius::same(6),
+                                Stroke::new(1.0_f32, COL_BORDER_STRONG),
+                                egui::StrokeKind::Inside,
+                            );
+                            let pad = 7.5;
+                            ui.painter().line_segment(
+                                [Pos2::new(cr.left() + pad, cr.top() + pad), Pos2::new(cr.right() - pad, cr.bottom() - pad)],
+                                Stroke::new(1.5_f32, cfg),
+                            );
+                            ui.painter().line_segment(
+                                [Pos2::new(cr.right() - pad, cr.top() + pad), Pos2::new(cr.left() + pad, cr.bottom() - pad)],
+                                Stroke::new(1.5_f32, cfg),
+                            );
+                            if cresp.clicked() {
+                                self.show_startup_guide = false;
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+                    paint_hairline(ui);
+                    ui.add_space(12.0);
+
+                    // Card 1 — Persistent Bundle (recommended)
+                    egui::Frame::new()
+                        .fill(COL_SUCCESS_BG)
+                        .stroke(Stroke::new(1.0_f32, COL_SUCCESS.gamma_multiply(0.85)))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(13))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_dot(ui, COL_SUCCESS, 4.0);
+                                ui.label(
+                                    RichText::new("Persistent Bundle (.img.zst)  -  Best for Daily Use")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(COL_SUCCESS),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Go with Persistent Bundle if you want your files, folders, installed apps, and settings saved permanently. Every time you reboot into Linux, everything stays right where you left it.",
+                                    )
+                                    .size(12.0)
+                                    .color(COL_TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+
+                    // Card 2 — ISO Image (testing)
+                    egui::Frame::new()
+                        .fill(COL_PRIMARY_BG)
+                        .stroke(Stroke::new(1.0_f32, COL_PRIMARY.gamma_multiply(0.75)))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(13))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_dot(ui, COL_PRIMARY, 4.0);
+                                ui.label(
+                                    RichText::new("ISO Image (.iso)  -  Best for Testing an OS")
+                                        .size(13.0)
+                                        .strong()
+                                        .color(COL_PRIMARY),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Choose an ISO file if you just want to test how a Linux OS runs on your PC without committing. It boots a temporary live session, so files and settings reset on reboot.",
+                                    )
+                                    .size(12.0)
+                                    .color(COL_TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+
+                    // Card 3 — Build your own bundle link
+                    egui::Frame::new()
+                        .fill(COL_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER_STRONG))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(13))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("Want a Persistent Bundle that isn't prebuilt yet?")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "CachyOS, Ubuntu, Fedora, Nobara, and Bazzite are prebuilt and ready to download in WinLux. To build a persistent bundle for another distro, follow our guide on GitHub:",
+                                    )
+                                    .size(11.5)
+                                    .color(COL_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(5.0);
+                            ui.hyperlink_to(
+                                RichText::new(BUILDER_URL).size(11.5).color(COL_PRIMARY),
+                                BUILDER_URL,
+                            );
+                        });
+
+                    ui.add_space(14.0);
+
+                    // Footer buttons
+                    ui.horizontal(|ui| {
+                        if ui.add(ghost_button("Open Install Distro")).clicked() {
+                            self.tab = NavTab::Install;
+                            self.show_startup_guide = false;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(primary_button("Got it", Vec2::new(100.0, 32.0))).clicked() {
+                                self.show_startup_guide = false;
+                            }
+                        });
+                    });
+                });
             });
     }
 }
