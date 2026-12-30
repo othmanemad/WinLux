@@ -11,6 +11,7 @@
     "icon_file": "cachyos.ico",
     "default_hostname": "winlux-cachyos",
     "secure_boot_supported": true,
+    "recommended": true,
     "download_url": "https://cachyos.org",
     "notes": "Ideal for gaming and low-latency desktop workloads. Pick an official CachyOS .iso in Persistent Install mode (or Quick Live Test)."
   },

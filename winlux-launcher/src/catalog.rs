@@ -17,6 +17,8 @@ pub struct DistroEntry {
     pub default_hostname: String,
     pub secure_boot_supported: bool,
     #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
     pub download_url: String,
     #[serde(default)]
     pub notes: String,

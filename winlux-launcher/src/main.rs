@@ -148,6 +148,7 @@ impl WinLuxApp {
             icon_file: "custom.ico".to_string(),
             default_hostname: "winlux-linux".to_string(),
             secure_boot_supported: true,
+            recommended: false,
             download_url: String::new(),
             notes: String::new(),
         });
@@ -332,7 +333,10 @@ impl WinLuxApp {
 
     fn source_is_ready(&self) -> bool {
         match self.state.source_kind {
-            InstallSourceKind::IsoPersistent | InstallSourceKind::Iso => self.iso_info.is_ready(),
+            InstallSourceKind::IsoPersistent => {
+                self.iso_info.is_ready() && is_converter_cached()
+            }
+            InstallSourceKind::Iso => self.iso_info.is_ready(),
             InstallSourceKind::Bundle => self.artifacts.is_ready(),
         }
     }
@@ -1389,6 +1393,12 @@ impl WinLuxApp {
         let source_ok = self.source_is_ready();
         let dest_ok = self.state.mode != InstallMode::LoopNtfs
             || !self.state.install_folder.trim().is_empty();
+        let step1_block_msg = match self.state.source_kind {
+            InstallSourceKind::IsoPersistent if !is_converter_cached() => {
+                "Download the WinLux Converter and select an official .iso in Step 1 first."
+            }
+            _ => "Select an installation source in Step 1 first.",
+        };
         render_stepper(ui, self.step, self.installing, |target| {
             match target {
                 WizardStep::SelectDistro => nav_target = Some(target),
@@ -1396,12 +1406,12 @@ impl WinLuxApp {
                     if source_ok {
                         nav_target = Some(target);
                     } else {
-                        block_msg = Some("Select an installation source in Step 1 first.");
+                        block_msg = Some(step1_block_msg);
                     }
                 }
                 WizardStep::ReviewAndInstall => {
                     if !source_ok {
-                        block_msg = Some("Select an installation source in Step 1 first.");
+                        block_msg = Some(step1_block_msg);
                     } else if !dest_ok {
                         block_msg = Some("Choose a destination folder in Step 2 first.");
                     } else {
@@ -1444,10 +1454,24 @@ impl WinLuxApp {
                             let dot_col = if source_ok { COL_SUCCESS } else { COL_WARNING };
                             paint_dot(ui, dot_col, 4.0);
                             let hint = if source_ok {
-                                "Source ready to configure"
+                                match self.state.source_kind {
+                                    InstallSourceKind::IsoPersistent => {
+                                        "Official ISO & WinLux Converter ready to configure"
+                                    }
+                                    _ => "Source ready to configure",
+                                }
                             } else {
                                 match self.state.source_kind {
-                                    InstallSourceKind::IsoPersistent | InstallSourceKind::Iso => {
+                                    InstallSourceKind::IsoPersistent => {
+                                        let iso_ok = self.iso_info.is_ready();
+                                        let conv_ok = is_converter_cached();
+                                        match (iso_ok, conv_ok) {
+                                            (true, false) => "Required: Click Download Converter above before proceeding",
+                                            (false, true) => "Required: Select a valid official .iso file to continue",
+                                            _ => "Required: Select an official .iso and click Download Converter to continue",
+                                        }
+                                    }
+                                    InstallSourceKind::Iso => {
                                         "Required: Select a valid official .iso file to continue"
                                     }
                                     InstallSourceKind::Bundle => {
@@ -1695,6 +1719,15 @@ impl WinLuxApp {
                                                 .strong()
                                                 .color(Color32::WHITE),
                                         );
+                                        if e.recommended {
+                                            pill_badge(
+                                                ui,
+                                                "Recommended",
+                                                COL_SUCCESS,
+                                                COL_SUCCESS_BG,
+                                                true,
+                                            );
+                                        }
                                         let pill_bg = Color32::from_rgb(
                                             (accent.r() as u16 / 7 + 10) as u8,
                                             (accent.g() as u16 / 7 + 12) as u8,
@@ -1918,9 +1951,9 @@ impl WinLuxApp {
                         status_pill(
                             ui,
                             if conv_cached {
-                                "WinLux Converter (~74 MiB): Cached"
+                                "WinLux Converter (~74 MiB): Downloaded & Verified"
                             } else {
-                                "WinLux Converter (~74 MiB): Auto-downloads on install"
+                                "WinLux Converter (~74 MiB): Required"
                             },
                             conv_cached,
                         );
@@ -1929,32 +1962,39 @@ impl WinLuxApp {
                     ui.add_space(6.0);
                     egui::Frame::new()
                         .fill(COL_ELEVATED)
-                        .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if conv_cached { COL_BORDER } else { COL_WARNING },
+                        ))
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("How local ISO conversion works (zero third-party distro hosting)")
-                                        .size(11.5)
-                                        .strong()
-                                        .color(COL_TEXT),
+                                    RichText::new(if conv_cached {
+                                        "WinLux Converter ready (local ISO conversion — zero third-party hosting)"
+                                    } else {
+                                        "Required: Download WinLux Converter before proceeding"
+                                    })
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if conv_cached { COL_TEXT } else { COL_WARNING }),
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if self.bundle_downloading {
                                         if ui.add(danger_button("Cancel")).clicked() {
                                             self.cancel_bundle_download();
                                         }
-                                    } else {
-                                        let lbl = if conv_cached {
-                                            "Re-verify Converter"
-                                        } else {
-                                            "Pre-download Converter"
-                                        };
-                                        if ui.add(ghost_button(lbl)).clicked() {
+                                    } else if conv_cached {
+                                        if ui.add(ghost_button("Re-verify Converter")).clicked() {
                                             self.trigger_converter_download();
                                         }
+                                    } else if ui
+                                        .add(primary_button("Download Converter", Vec2::new(155.0, 30.0)))
+                                        .clicked()
+                                    {
+                                        self.trigger_converter_download();
                                     }
                                 });
                             });
@@ -1962,7 +2002,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "WinLux caches one tiny ~74 MiB open-source Alpine converter image (SHA-256 verified) and reuses it for every distro. On first boot (~60-90s), it unpacks your official .iso into a persistent ext4/btrfs loop disk and reboots straight into your installed OS.",
+                                        "Download this tiny ~74 MiB open-source Alpine converter image (SHA-256 verified) once — WinLux reuses it for every distro. On first boot (~60-90s), it unpacks your official .iso into a persistent ext4/btrfs loop disk and reboots straight into your installed OS.",
                                     )
                                     .size(10.5)
                                     .color(COL_MUTED),
