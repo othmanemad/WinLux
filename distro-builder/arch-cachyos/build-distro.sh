@@ -52,17 +52,17 @@ if [[ "$DISTRO" == "cachyos" ]]; then
   NEW_PKGS=()
   for p in "${PKGS[@]}"; do
     if [[ "$p" == "linux" ]]; then
-      NEW_PKGS+=(linux-cachyos linux-cachyos-headers)
+      NEW_PKGS+=(linux-cachyos)
     else
       NEW_PKGS+=("$p")
     fi
   done
   PKGS=("${NEW_PKGS[@]}")
-  PKGS+=(mesa vulkan-radeon vulkan-intel pipewire wireplumber sudo archlinux-keyring)
+  PKGS+=(mesa vulkan-radeon vulkan-intel pipewire wireplumber pipewire-jack iptables sudo archlinux-keyring)
 fi
 
 case "$DESKTOP" in
-  kde)     PKGS+=(plasma-desktop sddm konsole dolphin xdg-utils) ;;
+  kde)     PKGS+=(plasma-desktop sddm konsole dolphin xdg-utils noto-fonts-emoji qt6-multimedia-ffmpeg) ;;
   gnome)   PKGS+=(gnome gdm) ;;
   minimal) ;;
   *) echo "Unsupported --desktop: $DESKTOP" >&2; exit 2 ;;
@@ -129,7 +129,10 @@ WORK_MNT="$(mktemp -d /tmp/winlux-build.XXXXXX)"
 LOOP_DEV=""
 cleanup() {
   set +e
-  if mountpoint -q "$WORK_MNT"; then sync; umount -R "$WORK_MNT"; fi
+  if mountpoint -q "$WORK_MNT"; then
+    sync
+    umount -R "$WORK_MNT" >/dev/null 2>&1 || umount -R -l "$WORK_MNT" >/dev/null 2>&1 || true
+  fi
   [[ -n "$LOOP_DEV" ]] && losetup -d "$LOOP_DEV" >/dev/null 2>&1 || true
   rmdir "$WORK_MNT" >/dev/null 2>&1 || true
 }

@@ -993,6 +993,28 @@ fn populate_dedicated_esp_bundle(
 }
 
 #[cfg(windows)]
+fn clear_readonly(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pick_free_esp_letter() -> Result<String> {
+    for c in ['Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q', 'P', 'O', 'N', 'M'] {
+        let root = format!("{c}:\\");
+        if !Path::new(&root).exists() {
+            return Ok(format!("{c}:"));
+        }
+    }
+    bail!("No free drive letter (M:-Z:) available to mount the EFI System Partition.");
+}
+
+#[cfg(windows)]
 fn resolve_iso_grub_efi(
     src_iso: &Path,
     iso_info: &IsoProbeInfo,
@@ -1010,12 +1032,14 @@ fn resolve_iso_grub_efi(
     }
 
     let out_efi = install_dir.join("grubx64.efi");
+    clear_readonly(&out_efi);
     let iso_esc = src_iso.to_string_lossy().replace('\'', "''");
     let out_esc = out_efi.to_string_lossy().replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference = 'Stop'\n\
          $p = '{iso_esc}'\n\
          $dst = '{out_esc}'\n\
+         if (Test-Path $dst) {{ Set-ItemProperty -Path $dst -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue }}\n\
          $img = $null\n\
          try {{\n\
            $img = Mount-DiskImage -ImagePath $p -PassThru -StorageType ISO\n\
@@ -1023,9 +1047,11 @@ fn resolve_iso_grub_efi(
            $drv = $vol.DriveLetter\n\
            if (-not $drv) {{ throw 'ISO did not mount with a drive letter' }}\n\
            $root = \"$drv`:\"\n\
-           if (Test-Path \"$root\\EFI\\BOOT\\grubx64.efi\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\grubx64.efi\" $dst; Write-Output 'grubx64.efi' }}\n\
-           elseif (Test-Path \"$root\\EFI\\BOOT\\BOOTX64.EFI\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\BOOTX64.EFI\" $dst; Write-Output 'BOOTX64.EFI' }}\n\
+           if (Test-Path \"$root\\EFI\\BOOT\\grubx64.efi\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\grubx64.efi\" $dst; $picked = 'grubx64.efi' }}\n\
+           elseif (Test-Path \"$root\\EFI\\BOOT\\BOOTX64.EFI\") {{ Copy-Item -Force \"$root\\EFI\\BOOT\\BOOTX64.EFI\" $dst; $picked = 'BOOTX64.EFI' }}\n\
            else {{ throw 'No EFI loader found inside ISO (\\EFI\\BOOT\\grubx64.efi or BOOTX64.EFI)' }}\n\
+           if (Test-Path $dst) {{ Set-ItemProperty -Path $dst -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue }}\n\
+           Write-Output $picked\n\
          }} finally {{\n\
            if ($img) {{ Dismount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null }}\n\
          }}"
@@ -1035,6 +1061,7 @@ fn resolve_iso_grub_efi(
         &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
     )
     .context("extract EFI loader from ISO (provide a standalone winlux-grubx64.efi in Step 1 if needed)")?;
+    clear_readonly(&out_efi);
     let _ = tx.send(DeployEvent::Log(format!(
         "Extracted {copied} from ISO -> {}",
         out_efi.display()
@@ -1068,22 +1095,53 @@ fn install_iso_efi_and_bcd(
     efi_dir_name: &str,
     tx: &Sender<DeployEvent>,
 ) -> Result<String> {
-    let esp_letter = "W:";
-    run_cmd("mountvol", &[esp_letter, "/s"])?;
+    let esp_letter = pick_free_esp_letter()?;
+    run_cmd("mountvol", &[&esp_letter, "/s"]).with_context(|| {
+        format!(
+            "mount EFI System Partition at {esp_letter} (ensure WinLux is running as Administrator)"
+        )
+    })?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Mounted EFI System Partition at {esp_letter}"
+    )));
     let efi_dst = PathBuf::from(format!("{esp_letter}\\EFI\\{efi_dir_name}"));
     let result = (|| -> Result<String> {
-        fs::create_dir_all(&efi_dst)?;
-        fs::write(efi_dst.join("grub.cfg"), grub_cfg)?;
-        fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
+        fs::create_dir_all(&efi_dst).with_context(|| {
+            format!(
+                "create {} (check antivirus / Controlled Folder Access)",
+                efi_dst.display()
+            )
+        })?;
+        let cfg_dst = efi_dst.join("grub.cfg");
+        clear_readonly(&cfg_dst);
+        fs::write(&cfg_dst, grub_cfg).with_context(|| {
+            format!(
+                "write {} (check antivirus / Controlled Folder Access)",
+                cfg_dst.display()
+            )
+        })?;
+        clear_readonly(grub_efi);
+        let efi_bin_dst = efi_dst.join("grubx64.efi");
+        clear_readonly(&efi_bin_dst);
+        fs::copy(grub_efi, &efi_bin_dst).with_context(|| {
+            format!(
+                "copy {} -> {} (check antivirus / Controlled Folder Access)",
+                grub_efi.display(),
+                efi_bin_dst.display()
+            )
+        })?;
+        clear_readonly(&efi_bin_dst);
         let efi_path_rel = format!("\\EFI\\{efi_dir_name}\\grubx64.efi");
         let desc = format!("WinLux - {}", state.distro_name);
-        let out = run_cmd("bcdedit", &["/copy", "{bootmgr}", "/d", &desc])?;
+        let out = run_cmd("bcdedit", &["/copy", "{bootmgr}", "/d", &desc])
+            .context("create UEFI boot entry via bcdedit")?;
         let guid = out
             .split(|c| c == '{' || c == '}')
             .nth(1)
             .map(|g| format!("{{{g}}}"))
             .context("parse GUID from bcdedit")?;
-        run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])?;
+        run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])
+            .with_context(|| format!("set UEFI boot entry path {efi_path_rel}"))?;
         let _ = run_cmd(
             "bcdedit",
             &["/set", "{fwbootmgr}", "displayorder", &guid, "/addlast"],
@@ -1093,7 +1151,7 @@ fn install_iso_efi_and_bcd(
         )));
         Ok(guid)
     })();
-    let _ = run_cmd("mountvol", &[esp_letter, "/d"]);
+    let _ = run_cmd("mountvol", &[&esp_letter, "/d"]);
     result
 }
 
@@ -1106,43 +1164,66 @@ fn install_efi_and_bcd(
     efi_dir_name: &str,
     tx: &Sender<DeployEvent>,
 ) -> Result<String> {
-    let esp_letter = "W:";
-    run_cmd("mountvol", &[esp_letter, "/s"])?;
+    let esp_letter = pick_free_esp_letter()?;
+    run_cmd("mountvol", &[&esp_letter, "/s"]).with_context(|| {
+        format!(
+            "mount EFI System Partition at {esp_letter} (ensure WinLux is running as Administrator)"
+        )
+    })?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Mounted EFI System Partition at {esp_letter}"
+    )));
     let efi_dst = PathBuf::from(format!("{esp_letter}\\EFI\\{efi_dir_name}"));
     let result = (|| -> Result<String> {
-        fs::create_dir_all(&efi_dst)?;
-        fs::write(efi_dst.join("grub.cfg"), grub_cfg)?;
+        fs::create_dir_all(&efi_dst).with_context(|| {
+            format!(
+                "create {} (check antivirus / Controlled Folder Access)",
+                efi_dst.display()
+            )
+        })?;
+        let cfg_dst = efi_dst.join("grub.cfg");
+        clear_readonly(&cfg_dst);
+        fs::write(&cfg_dst, grub_cfg).with_context(|| {
+            format!(
+                "write {} (check antivirus / Controlled Folder Access)",
+                cfg_dst.display()
+            )
+        })?;
+        clear_readonly(grub_efi);
+        let copy_esp = |src: &Path, name: &str| -> Result<()> {
+            let dst = efi_dst.join(name);
+            clear_readonly(&dst);
+            fs::copy(src, &dst).with_context(|| {
+                format!(
+                    "copy {} -> {} (check antivirus / Controlled Folder Access)",
+                    src.display(),
+                    dst.display()
+                )
+            })?;
+            clear_readonly(&dst);
+            Ok(())
+        };
         let efi_path_rel = if state.secure_boot && artifacts.has_secure_boot() {
-            fs::copy(
-                artifacts.shim_efi.as_ref().unwrap(),
-                efi_dst.join("shimx64.efi"),
-            )?;
-            fs::copy(
-                artifacts.mm_efi.as_ref().unwrap(),
-                efi_dst.join("mmx64.efi"),
-            )?;
-            fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
-            fs::copy(
-                artifacts.vmlinuz.as_ref().unwrap(),
-                efi_dst.join("vmlinuz"),
-            )?;
-            fs::copy(
-                artifacts.initramfs.as_ref().unwrap(),
-                efi_dst.join("initramfs.img"),
-            )?;
+            copy_esp(artifacts.shim_efi.as_ref().unwrap(), "shimx64.efi")?;
+            copy_esp(artifacts.mm_efi.as_ref().unwrap(), "mmx64.efi")?;
+            copy_esp(grub_efi, "grubx64.efi")?;
+            copy_esp(artifacts.vmlinuz.as_ref().unwrap(), "vmlinuz")?;
+            copy_esp(artifacts.initramfs.as_ref().unwrap(), "initramfs.img")?;
             format!("\\EFI\\{efi_dir_name}\\shimx64.efi")
         } else {
-            fs::copy(grub_efi, efi_dst.join("grubx64.efi"))?;
+            copy_esp(grub_efi, "grubx64.efi")?;
             format!("\\EFI\\{efi_dir_name}\\grubx64.efi")
         };
         let desc = format!("WinLux - {}", state.distro_name);
-        let out = run_cmd("bcdedit", &["/copy", "{bootmgr}", "/d", &desc])?;
+        let out = run_cmd("bcdedit", &["/copy", "{bootmgr}", "/d", &desc])
+            .context("create UEFI boot entry via bcdedit")?;
         let guid = out
             .split(|c| c == '{' || c == '}')
             .nth(1)
             .map(|g| format!("{{{g}}}"))
             .context("parse GUID from bcdedit")?;
-        run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])?;
+        run_cmd("bcdedit", &["/set", &guid, "path", &efi_path_rel])
+            .with_context(|| format!("set UEFI boot entry path {efi_path_rel}"))?;
         let _ = run_cmd(
             "bcdedit",
             &["/set", "{fwbootmgr}", "displayorder", &guid, "/addlast"],
@@ -1152,7 +1233,7 @@ fn install_efi_and_bcd(
         )));
         Ok(guid)
     })();
-    let _ = run_cmd("mountvol", &[esp_letter, "/d"]);
+    let _ = run_cmd("mountvol", &[&esp_letter, "/d"]);
     result
 }
 
