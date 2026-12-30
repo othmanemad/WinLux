@@ -1224,7 +1224,7 @@ impl WinLuxApp {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(
-                                    "Boot a standard Linux .iso, deploy a persistent .img.zst bundle, or install onto a spare SSD/USB.",
+                                    "Install any official Linux .iso as a 100% persistent system (zero repartitioning), or run a quick live test.",
                                 )
                                 .size(12.5)
                                 .color(COL_MUTED),
@@ -1236,14 +1236,14 @@ impl WinLuxApp {
                             how_it_works_step(
                                 &mut cols[0],
                                 "01",
-                                "Choose Image",
-                                "Select any official .iso file (most common) or a WinLux .img.zst bundle.",
+                                "Pick Official .iso",
+                                "Download any official Linux .iso straight from the distro's website and select it in WinLux.",
                             );
                             how_it_works_step(
                                 &mut cols[1],
                                 "02",
-                                "Safe UEFI Setup",
-                                "Installs to a loop file or spare non-Windows disk. Windows stays default.",
+                                "Local Conversion",
+                                "Converts locally on your PC into a persistent ext4/btrfs loop file — Windows stays default.",
                             );
                             how_it_works_step(
                                 &mut cols[2],
@@ -1918,9 +1918,9 @@ impl WinLuxApp {
                         status_pill(
                             ui,
                             if conv_cached {
-                                "WinLux Converter (~50 MB): Cached"
+                                "WinLux Converter (~74 MiB): Cached"
                             } else {
-                                "WinLux Converter (~50 MB): Auto-downloads on install"
+                                "WinLux Converter (~74 MiB): Auto-downloads on install"
                             },
                             conv_cached,
                         );
@@ -1931,28 +1931,16 @@ impl WinLuxApp {
                         .fill(COL_ELEVATED)
                         .stroke(Stroke::new(1.0_f32, COL_BORDER))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 7))
+                        .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("How local ISO conversion works (zero third-party distro hosting):")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(COL_TEXT),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                "WinLux caches one tiny ~50 MB open-source Alpine converter image (SHA-256 verified) and reuses it for every distro. On first boot (~60-90s), it unpacks your official .iso into a persistent ext4/btrfs loop disk and reboots straight into your installed OS.",
-                                            )
-                                            .size(10.5)
-                                            .color(COL_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
+                                ui.label(
+                                    RichText::new("How local ISO conversion works (zero third-party distro hosting)")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(COL_TEXT),
+                                );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if self.bundle_downloading {
                                         if ui.add(danger_button("Cancel")).clicked() {
@@ -1970,6 +1958,17 @@ impl WinLuxApp {
                                     }
                                 });
                             });
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "WinLux caches one tiny ~74 MiB open-source Alpine converter image (SHA-256 verified) and reuses it for every distro. On first boot (~60-90s), it unpacks your official .iso into a persistent ext4/btrfs loop disk and reboots straight into your installed OS.",
+                                    )
+                                    .size(10.5)
+                                    .color(COL_MUTED),
+                                )
+                                .wrap(),
+                            );
                             if let Some(stats) = self.bundle_dl_stats.clone() {
                                 ui.add_space(6.0);
                                 render_bundle_download_card(ui, &stats);
@@ -2183,11 +2182,21 @@ impl WinLuxApp {
                     InstallMode::LoopNtfs,
                     "Loop Image on Any Drive (Keep Existing Data)",
                 );
-                ui.radio_value(
-                    &mut self.state.mode,
-                    InstallMode::DedicatedDrive,
-                    "Dedicated Whole Drive (Erase Non-Windows Disk)",
-                );
+                let allow_dedicated = self.state.source_kind != InstallSourceKind::IsoPersistent;
+                if !allow_dedicated && self.state.mode == InstallMode::DedicatedDrive {
+                    self.state.mode = InstallMode::LoopNtfs;
+                }
+                ui.add_enabled_ui(allow_dedicated, |ui| {
+                    ui.radio_value(
+                        &mut self.state.mode,
+                        InstallMode::DedicatedDrive,
+                        if allow_dedicated {
+                            "Dedicated Whole Drive (Erase Non-Windows Disk)"
+                        } else {
+                            "Dedicated Whole Drive (Live ISO / Local Bundle only)"
+                        },
+                    );
+                });
                 if self.state.mode != prev_mode {
                     self.state.dedicated_wipe_ack = false;
                     self.state.dedicated_confirm_text.clear();
@@ -2724,26 +2733,30 @@ impl WinLuxApp {
                             ui.end_row();
                         });
                     ui.add_space(6.0);
-                    ui.checkbox(&mut self.state.autologin, "Enable automatic console/TTY login");
+                    ui.checkbox(&mut self.state.autologin, "Enable automatic login (Desktop & TTY)");
                     ui.checkbox(
                         &mut self.state.add_desktop_icon,
                         "Add distro icon shortcut to Windows Desktop after installation",
                     );
-                    let has_sb = self.artifacts.has_secure_boot();
-                    if !has_sb {
+                    if self.state.source_kind == InstallSourceKind::Bundle {
+                        let has_sb = self.artifacts.has_secure_boot();
+                        if !has_sb {
+                            self.state.secure_boot = false;
+                        }
+                        ui.add_enabled(
+                            has_sb,
+                            egui::Checkbox::new(
+                                &mut self.state.secure_boot,
+                                if has_sb {
+                                    "Use Secure Boot shim + MOK payload"
+                                } else {
+                                    "Use Secure Boot shim + MOK payload (bundle lacks signed files)"
+                                },
+                            ),
+                        );
+                    } else {
                         self.state.secure_boot = false;
                     }
-                    ui.add_enabled(
-                        has_sb,
-                        egui::Checkbox::new(
-                            &mut self.state.secure_boot,
-                            if has_sb {
-                                "Use Secure Boot shim + MOK payload"
-                            } else {
-                                "Use Secure Boot shim + MOK payload (bundle lacks signed files)"
-                            },
-                        ),
-                    );
                 }
             }
         });
@@ -3323,11 +3336,11 @@ impl WinLuxApp {
                         ),
                         (
                             "Does WinLux save my files and installed apps across reboots?",
-                            "Yes in WinLux Bundle (.img.zst) mode — your full Linux system, files, apps, drivers, and updates live inside a single persistent ext4/btrfs image (<distro>.img) and stay saved across every reboot. In standard .iso mode, the distro boots its read-only live session/installer (just like a live USB), so RAM changes reset on reboot unless you install onto a secondary drive or format & mount the optional <id>-storage.img file inside Linux.",
+                            "Yes! In Persistent Install from .iso mode (the default), WinLux converts your official Linux .iso locally on your PC into a writable ext4/btrfs loop disk (<distro>.img). All files, apps, drivers, Wi-Fi settings, and system updates save permanently across every reboot. In Quick Live Test (.iso) mode, the ISO boots a temporary live session in RAM so changes reset on reboot.",
                         ),
                         (
-                            "What is the difference between an ISO image and a WinLux Bundle (.img.zst)?",
-                            "A WinLux Bundle (.img.zst) is a full persistent Linux install inside one loop file — everything saves automatically across reboots, with first-boot user setup and auto-run post-install scripts. An ISO image (.iso) is the official live/installer image downloaded straight from a distro's website (fastest way to try hardware on bare metal or install to a spare drive; changes in the live session do not auto-save).",
+                            "What is the difference between Persistent Install from .iso and Quick Live Test (.iso)?",
+                            "Both use an official .iso downloaded straight from the distro's website — WinLux never hosts third-party distros. Persistent Install runs a one-time ~60-90s local conversion via our ~74 MiB open-source Alpine converter to unpack the official .iso into a permanent ext4/btrfs loop disk with your username & password. Quick Live Test skips conversion and boots the .iso in RAM for fast hardware checks.",
                         ),
                         (
                             "How is WinLux different from Ventoy or a Live USB?",
@@ -3406,7 +3419,7 @@ impl WinLuxApp {
                 surface_card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("ISO Images & Persistent Bundles Guide")
+                        RichText::new("Local ISO Conversion & Advanced Bundle Guide")
                             .size(14.5)
                             .strong()
                             .color(Color32::WHITE),
@@ -3415,7 +3428,7 @@ impl WinLuxApp {
                     ui.add(
                         egui::Label::new(
                             RichText::new(
-                                "ISO Image (.iso): Download any official Linux ISO and select it in Install Distro > Step 1. WinLux generates a UEFI GRUB loopback entry and registers a one-shot reboot icon on your Desktop.",
+                                "Persistent Install from .iso (Recommended): Download any official Linux .iso (CachyOS, Ubuntu, Mint, Fedora, Nobara, Debian, Arch) and pick it in Install Distro > Step 1. WinLux caches one ~74 MiB open-source Alpine converter image and unpacks your .iso locally on first boot (~60-90s) into a permanent ext4/btrfs loop disk.",
                             )
                             .size(12.0)
                             .color(COL_TEXT),
@@ -3425,9 +3438,9 @@ impl WinLuxApp {
                     ui.add_space(4.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new("Persistent Bundle (.img.zst): Build on Linux with:")
+                            RichText::new("Optional Local Bundle (.img.zst): Power users can also build custom images locally on Linux with:")
                                 .size(12.0)
-                                .color(COL_TEXT),
+                                .color(COL_MUTED),
                         )
                         .wrap(),
                     );
@@ -3440,7 +3453,7 @@ impl WinLuxApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("sudo ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 14")
+                                RichText::new("sudo ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 24")
                                     .monospace()
                                     .size(11.0)
                                     .color(COL_PRIMARY),
@@ -3574,7 +3587,7 @@ impl WinLuxApp {
                     .rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(190));
             });
 
-        const BUILDER_URL: &str = "https://github.com/pittyright-sudo/WinLux/tree/main/distro-builder";
+        const CONVERTER_URL: &str = "https://github.com/pittyright-sudo/WinLux/tree/main/converter-builder";
 
         egui::Window::new("winlux_startup_guide")
             .title_bar(false)
@@ -3729,7 +3742,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "WinLux never hosts or redistributes modified Linux distributions. You always bring your own official upstream .iso; WinLux only uses a tiny ~50 MB open-source Alpine converter image locally on your machine. Advanced local bundle scripts are also on GitHub:",
+                                        "WinLux never hosts or redistributes modified Linux distributions. You always bring your own official upstream .iso; WinLux only uses a tiny ~74 MiB open-source Alpine converter image locally on your machine. Inspect the converter source on GitHub:",
                                     )
                                     .size(11.5)
                                     .color(COL_MUTED),
@@ -3738,8 +3751,8 @@ impl WinLuxApp {
                             );
                             ui.add_space(5.0);
                             ui.hyperlink_to(
-                                RichText::new(BUILDER_URL).size(11.5).color(COL_PRIMARY),
-                                BUILDER_URL,
+                                RichText::new(CONVERTER_URL).size(11.5).color(COL_PRIMARY),
+                                CONVERTER_URL,
                             );
                         });
 

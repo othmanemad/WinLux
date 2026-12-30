@@ -12,7 +12,7 @@
     "default_hostname": "winlux-cachyos",
     "secure_boot_supported": true,
     "download_url": "https://cachyos.org",
-    "notes": "Ideal for gaming and low-latency desktop workloads. Select an official CachyOS .iso or build a persistent bundle with distro-builder/arch-cachyos/build-distro.sh."
+    "notes": "Ideal for gaming and low-latency desktop workloads. Pick an official CachyOS .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "ubuntu",
@@ -27,7 +27,7 @@
     "default_hostname": "winlux-ubuntu",
     "secure_boot_supported": true,
     "download_url": "https://ubuntu.com/download",
-    "notes": "Long-term support release with strong software compatibility. Select an official Ubuntu .iso (Casper / loopback.cfg) or import a WinLux .img.zst bundle."
+    "notes": "Long-term support release with strong software compatibility. Pick an official Ubuntu .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "fedora",
@@ -42,7 +42,7 @@
     "default_hostname": "winlux-fedora",
     "secure_boot_supported": true,
     "download_url": "https://fedoraproject.org/workstation/",
-    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Download an official persistent WinLux bundle, select a Fedora Live .iso, or import a local .img.zst bundle."
+    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Pick an official Fedora Workstation Live .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "nobara",
@@ -57,7 +57,7 @@
     "default_hostname": "winlux-nobara",
     "secure_boot_supported": true,
     "download_url": "https://nobaraproject.org",
-    "notes": "Pre-tuned for gaming with patched kernel, Mesa, and multimedia codecs. Download the official persistent WinLux bundle, select a Nobara .iso, or import a local .img.zst bundle."
+    "notes": "Pre-tuned for gaming with patched kernel, Mesa, and multimedia codecs. Pick an official Nobara .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "bazzite",
@@ -72,7 +72,7 @@
     "default_hostname": "winlux-bazzite",
     "secure_boot_supported": true,
     "download_url": "https://bazzite.gg",
-    "notes": "Gaming-focused desktop built on Fedora/Universal Blue. Download the official persistent WinLux bundle or import a local .img.zst bundle."
+    "notes": "Gaming-focused desktop built on Fedora/Universal Blue. Bazzite's installer ISO uses ostree/bootc; for a persistent loop install, build locally with distro-builder/bazzite/build-distro.sh and import via Local Bundle."
   },
   {
     "id": "arch",
@@ -87,7 +87,7 @@
     "default_hostname": "winlux-arch",
     "secure_boot_supported": true,
     "download_url": "https://archlinux.org",
-    "notes": "Smallest footprint for developers and tinkerers. Select an Arch Linux .iso (archiso) or build a persistent bundle with distro-builder/arch-cachyos/build-distro.sh --distro arch."
+    "notes": "Smallest footprint for developers and tinkerers. Pick an official Arch Linux .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "debian",
@@ -102,7 +102,7 @@
     "default_hostname": "winlux-debian",
     "secure_boot_supported": true,
     "download_url": "https://www.debian.org",
-    "notes": "Predictable, low-maintenance Linux base. Select a Debian Live .iso or import a WinLux .img.zst bundle."
+    "notes": "Predictable, low-maintenance Linux base. Pick an official Debian Live .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "mint",
@@ -117,7 +117,7 @@
     "default_hostname": "winlux-mint",
     "secure_boot_supported": true,
     "download_url": "https://linuxmint.com",
-    "notes": "Clean, approachable Cinnamon desktop for everyday use. Select a Linux Mint .iso (Casper / loopback.cfg) or import a WinLux .img.zst bundle."
+    "notes": "Clean, approachable Cinnamon desktop for everyday use. Pick an official Linux Mint .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
     "id": "custom",
@@ -132,6 +132,6 @@
     "default_hostname": "winlux-custom",
     "secure_boot_supported": true,
     "download_url": "",
-    "notes": "Select any bootable Linux .iso image (choose a boot preset in Step 2 if auto-detect needs help) or a folder containing rootfs.img.zst, winlux-manifest.json, and winlux-grubx64.efi."
+    "notes": "Select any official Linux .iso image for local Persistent Install or Quick Live Test, or import a locally built .img.zst folder."
   }
 ]
