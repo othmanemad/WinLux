@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            debootstrap squashfs-tools xorriso parted dosfstools ntfs-3g rsync \
+            debootstrap squashfs-tools erofs-utils xorriso parted dosfstools ntfs-3g rsync \
             qemu-system-x86 ovmf
 
       - name: End-to-End 2-Boot QEMU UEFI Test (${{ matrix.distro }})

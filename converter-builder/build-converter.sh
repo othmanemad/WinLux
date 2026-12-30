@@ -47,6 +47,8 @@ mount --bind /proc "$WORK/root/proc"
 mount --bind /sys  "$WORK/root/sys"
 
 chroot "$WORK/root" /bin/sh -euo pipefail -c '
+  grep -q "/community" /etc/apk/repositories || \
+    sed -n "s|/main|/community|p" /etc/apk/repositories >> /etc/apk/repositories
   apk update
   apk add --no-cache \
     linux-lts \
@@ -56,6 +58,8 @@ chroot "$WORK/root" /bin/sh -euo pipefail -c '
     btrfs-progs \
     ntfs-3g \
     squashfs-tools \
+    erofs-utils \
+    fuse \
     rsync \
     dosfstools \
     jq \
@@ -63,6 +67,10 @@ chroot "$WORK/root" /bin/sh -euo pipefail -c '
     kmod \
     tar gzip xz zstd \
     bash
+  apk add --no-cache erofs-utils-fuse 2>/dev/null || true
+  echo "EROFS support check:"
+  find /lib/modules -name "*erofs*" 2>/dev/null || true
+  command -v erofsfuse fsck.erofs || true
 '
 
 umount -l "$WORK/root/sys" "$WORK/root/proc" "$WORK/root/dev" || true

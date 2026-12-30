@@ -126,7 +126,7 @@ for mod in \
   xhci_hcd xhci_pci ehci_hcd ehci_pci ohci_hcd usb_storage uas \
   sdhci sdhci_pci mmc_block \
   usbhid hid_generic hid_multitouch i8042 atkbd \
-  loop iso9660 udf squashfs overlay ext4 btrfs ntfs3 fuse exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 \
+  loop iso9660 udf squashfs erofs overlay ext4 btrfs xfs ntfs3 fuse exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 \
   efivarfs simpledrm; do
   modprobe "$mod" 2>/dev/null || true
 done
@@ -248,19 +248,53 @@ if [ -d /mnt/iso/ostree ] || [ -d /mnt/iso/container ] \
   fail_and_halt "This ISO is an immutable ostree/bootc installer image (like Bazzite/Silverblue) rather than a live desktop squashfs. Use a standard desktop ISO (CachyOS, Ubuntu, Fedora Workstation, Nobara, Linux Mint, EndeavourOS, Debian Live)."
 fi
 
-# Case 1: Fedora / Nobara LiveOS/squashfs.img
+# Case 1: Fedora / Nobara LiveOS/squashfs.img (supports both SquashFS and Fedora 42+ EROFS)
 if [ -f /mnt/iso/LiveOS/squashfs.img ]; then
   log "  Detected Fedora/Nobara LiveOS/squashfs.img layout"
-  mount -o loop,ro /mnt/iso/LiveOS/squashfs.img /mnt/sfs || fail_and_halt "Mount LiveOS/squashfs.img failed."
-  if [ -f /mnt/sfs/LiveOS/rootfs.img ]; then
-    mount -o loop,ro /mnt/sfs/LiveOS/rootfs.img /mnt/src || fail_and_halt "Mount LiveOS/rootfs.img failed."
-    rsync -aHAX --info=progress2 /mnt/src/ /mnt/target/ || fail_and_halt "rsync from LiveOS/rootfs.img failed (check if allocated disk size is large enough)."
-    umount /mnt/src 2>/dev/null || true
-  else
-    rsync -aHAX --info=progress2 /mnt/sfs/ /mnt/target/ || fail_and_halt "rsync from LiveOS/squashfs.img failed (check if allocated disk size is large enough)."
+  modprobe erofs 2>/dev/null || true
+  modprobe squashfs 2>/dev/null || true
+  SFS_MOUNTED="0"
+  if mount -o loop,ro /mnt/iso/LiveOS/squashfs.img /mnt/sfs 2>> "$LOG_FILE"; then
+    SFS_MOUNTED="1"
+  elif command -v erofsfuse >/dev/null 2>&1; then
+    log "  Kernel erofs mount unavailable; mounting EROFS LiveOS/squashfs.img via erofsfuse..."
+    modprobe fuse 2>/dev/null || true
+    if erofsfuse /mnt/iso/LiveOS/squashfs.img /mnt/sfs >> "$LOG_FILE" 2>&1; then
+      SFS_MOUNTED="1"
+    fi
   fi
-  umount /mnt/sfs 2>/dev/null || true
-  UNPACKED="1"
+
+  if [ "$SFS_MOUNTED" = "1" ]; then
+    if [ -f /mnt/sfs/LiveOS/rootfs.img ]; then
+      mount -o loop,ro /mnt/sfs/LiveOS/rootfs.img /mnt/src || fail_and_halt "Mount LiveOS/rootfs.img failed."
+      rsync -aHAX --info=progress2 /mnt/src/ /mnt/target/ || fail_and_halt "rsync from LiveOS/rootfs.img failed (check if allocated disk size is large enough)."
+      umount /mnt/src 2>/dev/null || true
+    else
+      rsync -aHAX --info=progress2 /mnt/sfs/ /mnt/target/ || fail_and_halt "rsync from LiveOS/squashfs.img failed (check if allocated disk size is large enough)."
+    fi
+    umount /mnt/sfs 2>/dev/null || fusermount -u /mnt/sfs 2>/dev/null || true
+    UNPACKED="1"
+  elif command -v fsck.erofs >/dev/null 2>&1; then
+    log "  Mounting LiveOS/squashfs.img failed; extracting EROFS via fsck.erofs..."
+    EROFS_TMP="/mnt/target/.winlux_erofs_tmp"
+    rm -rf "$EROFS_TMP"
+    mkdir -p "$EROFS_TMP"
+    fsck.erofs --extract="$EROFS_TMP" /mnt/iso/LiveOS/squashfs.img >> "$LOG_FILE" 2>&1 \
+      || fail_and_halt "fsck.erofs extraction of LiveOS/squashfs.img failed (check if allocated disk size is large enough)."
+    if [ -f "${EROFS_TMP}/LiveOS/rootfs.img" ]; then
+      mount -o loop,ro "${EROFS_TMP}/LiveOS/rootfs.img" /mnt/src || fail_and_halt "Mount extracted LiveOS/rootfs.img failed."
+      rsync -aHAX --info=progress2 /mnt/src/ /mnt/target/ || fail_and_halt "rsync from extracted LiveOS/rootfs.img failed."
+      umount /mnt/src 2>/dev/null || true
+      rm -rf "$EROFS_TMP"
+    else
+      rm -rf "$EROFS_TMP"
+      fsck.erofs --extract=/mnt/target /mnt/iso/LiveOS/squashfs.img >> "$LOG_FILE" 2>&1 \
+        || fail_and_halt "fsck.erofs extraction into /mnt/target failed."
+    fi
+    UNPACKED="1"
+  else
+    fail_and_halt "Mount LiveOS/squashfs.img failed (unknown filesystem or unsupported EROFS)."
+  fi
 fi
 
 # Case 2: Ubuntu 24.04+ layered casper squashfs (minimal -> minimal.standard -> minimal.standard.en)

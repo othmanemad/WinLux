@@ -181,7 +181,8 @@ APT_EOF
     losetup -d "$LOOP_FEDORA_ROOT"
     LOOP_FEDORA_ROOT=""
 
-    mksquashfs "$WORK/fedora_sfs_stage" "$WORK/iso_stage/LiveOS/squashfs.img" -comp zstd -Xcompression-level 3 -noappend
+    # Pack LiveOS/squashfs.img as EROFS (exact Fedora 42+ Workstation Live ISO format!)
+    mkfs.erofs -zlz4hc "$WORK/iso_stage/LiveOS/squashfs.img" "$WORK/fedora_sfs_stage"
     xorriso -as mkisofs -o "$WORK/test.iso" -V "WINLUX_FEDORA_ISO" "$WORK/iso_stage"
     ;;
 
