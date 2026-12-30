@@ -204,6 +204,8 @@ HOSTNAME="$(jq -r '.linux.hostname // "winlux-linux"' "$CONVERT_JSON")"
 TIMEZONE="$(jq -r '.linux.timezone // "UTC"' "$CONVERT_JSON")"
 KEYMAP="$(jq -r '.linux.keymap // "us"' "$CONVERT_JSON")"
 AUTOLOGIN="$(jq -r '.linux.autologin // true' "$CONVERT_JSON")"
+CACHY_FIRST_BOOT="$(jq -r 'if has("cachyos_first_boot_setup") then .cachyos_first_boot_setup else true end' "$CONVERT_JSON")"
+CACHY_GAMING="$(jq -r '.cachyos_install_gaming // false' "$CONVERT_JSON")"
 
 [ -n "$ISO_REL" ] || fail_and_halt "convert.json missing iso_rel_path."
 [ -n "$LOOP_REL" ] || fail_and_halt "convert.json missing loop_rel_path."
@@ -695,6 +697,124 @@ WantedBy=multi-user.target
 SVC_EOF
     chroot /mnt/target systemctl enable winlux-postinstall.service 2>/dev/null || true
   fi
+fi
+
+# CachyOS: the live ISO lacks apps, updater, app store, GPU driver setup, and gaming tools that
+# the online installer adds. Stage a one-time, skip-on-error first-boot setup service.
+if grep -q '^ID=cachyos$' /mnt/target/etc/os-release 2>/dev/null && [ -x /mnt/target/usr/bin/pacman ] && [ "$CACHY_FIRST_BOOT" = "true" ]; then
+  log "  Staging CachyOS first-boot setup (essentials=${CACHY_FIRST_BOOT}, gaming=${CACHY_GAMING})..."
+  for f in /mnt/target/etc/mkinitcpio.d/*.preset; do
+    [ -f "$f" ] || continue
+    if grep -q 'archiso\.conf' "$f" 2>/dev/null; then rm -f "$f"; fi
+  done
+  mkdir -p /mnt/target/usr/local/sbin /mnt/target/etc/systemd/system/multi-user.target.wants
+  cat > /mnt/target/usr/local/sbin/winlux-cachyos-setup <<CACHY_EOF
+#!/bin/sh
+# Runs once online after a WinLux CachyOS conversion. Every step is skip-on-error so a single
+# failing mirror or package never breaks the install. Log: /var/log/winlux-cachyos-setup.log
+INSTALL_GAMING="${CACHY_GAMING}"
+TARGET_USER="${USERNAME}"
+LOG="/var/log/winlux-cachyos-setup.log"
+mkdir -p /var/log /var/lib/winlux
+exec >> "\$LOG" 2>&1
+
+echo "=== WinLux CachyOS first-boot setup started at \$(date -u +%Y-%m-%dT%H:%M:%SZ) (gaming=\$INSTALL_GAMING) ==="
+
+_notify() {
+  _uid="\$(id -u "\$TARGET_USER" 2>/dev/null || true)"
+  [ -n "\$_uid" ] || return 0
+  command -v notify-send >/dev/null 2>&1 || return 0
+  runuser -u "\$TARGET_USER" -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/\${_uid}/bus" \
+    notify-send -a "WinLux" "\$1" "\$2" >/dev/null 2>&1 || true
+}
+
+_install_pkgs() {
+  [ "\$#" -gt 0 ] || return 0
+  if pacman -S --noconfirm --needed "\$@"; then
+    return 0
+  fi
+  echo "[WARN] Batch install failed for (\$*); retrying packages individually..."
+  for _p in "\$@"; do
+    pacman -S --noconfirm --needed "\$_p" || echo "[WARN] Skipped package: \$_p"
+  done
+  return 0
+}
+
+# Wait for real internet reachability before attempting mirrors/pacman
+if ! curl -fsI --max-time 8 https://mirror.cachyos.org >/dev/null 2>&1 \
+   && ! curl -fsI --max-time 8 https://archlinux.org >/dev/null 2>&1; then
+  echo "[WAIT] Network not reachable yet; retrying in 60s."
+  exit 1
+fi
+
+_notify "CachyOS Setup Started" "Installing system updates, GPU drivers, and essential apps in the background. Reboot/sleep is paused briefly until done."
+
+echo "[1/7] Ranking mirrors..."
+if command -v cachyos-rate-mirrors >/dev/null 2>&1; then
+  timeout 240 cachyos-rate-mirrors || echo "[WARN] Mirror ranking skipped."
+fi
+
+echo "[2/7] Refreshing keyrings and package databases..."
+pacman -Sy --noconfirm --needed archlinux-keyring cachyos-keyring || echo "[WARN] Keyring refresh skipped."
+
+echo "[3/7] Updating installed packages..."
+pacman -Su --noconfirm || echo "[WARN] System upgrade had errors (continuing)."
+
+echo "[4/7] Installing CachyOS essentials (app store, package installer, updater, system monitor, chwd)..."
+_install_pkgs cachyos-packageinstaller octopi cachy-update plasma-systemmonitor chwd
+
+echo "[5/7] Detecting and installing GPU/hardware drivers (chwd)..."
+if command -v chwd >/dev/null 2>&1; then
+  for try in 1 2; do
+    if chwd --autoconfigure; then
+      break
+    fi
+    if [ "\$try" = "2" ]; then
+      echo "[WARN] chwd --autoconfigure failed (continuing). You can run 'sudo chwd --autoconfigure' manually."
+    else
+      sleep 15
+    fi
+  done
+fi
+
+if [ "\$INSTALL_GAMING" = "true" ]; then
+  echo "[6/7] Installing CachyOS Gaming Stack..."
+  _install_pkgs cachyos-gaming-meta cachyos-gaming-applications
+else
+  echo "[6/7] Gaming stack skipped (not selected)."
+fi
+
+echo "[7/7] Syncing kernel & initramfs to Windows host boot folder..."
+if [ -x /usr/local/sbin/winlux-sync-boot ]; then
+  /usr/local/sbin/winlux-sync-boot || echo "[WARN] winlux-sync-boot returned non-zero."
+fi
+
+touch /var/lib/winlux/cachyos-setup-done
+echo "=== WinLux CachyOS first-boot setup finished at \$(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+_notify "CachyOS Setup Complete" "Apps and drivers are installed. Reboot when ready to apply new GPU drivers. Log: \$LOG"
+exit 0
+CACHY_EOF
+  chmod 755 /mnt/target/usr/local/sbin/winlux-cachyos-setup
+  cat > /mnt/target/etc/systemd/system/winlux-cachyos-setup.service <<'CACHY_SVC'
+[Unit]
+Description=WinLux CachyOS first-boot setup (essentials, GPU drivers, optional gaming stack)
+After=network-online.target pacman-init.service
+Wants=network-online.target
+ConditionPathExists=!/var/lib/winlux/cachyos-setup-done
+StartLimitIntervalSec=1d
+StartLimitBurst=30
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemd-inhibit --what=shutdown:sleep --who=WinLux --why="Finishing CachyOS setup" /usr/local/sbin/winlux-cachyos-setup
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+CACHY_SVC
+  ln -sf ../winlux-cachyos-setup.service \
+    /mnt/target/etc/systemd/system/multi-user.target.wants/winlux-cachyos-setup.service
 fi
 
 # Scrub plaintext password from convert.json on the Windows drive immediately

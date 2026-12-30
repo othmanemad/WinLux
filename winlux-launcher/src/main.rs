@@ -2788,6 +2788,42 @@ impl WinLuxApp {
                         &mut self.state.add_desktop_icon,
                         "Add distro icon shortcut to Windows Desktop after installation",
                     );
+                    if self.state.source_kind == InstallSourceKind::IsoPersistent
+                        && self.state.distro_id == "cachyos"
+                    {
+                        ui.add_space(6.0);
+                        paint_hairline(ui);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("CachyOS First-Boot Setup (Online, Skip-on-Error)")
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.checkbox(
+                            &mut self.state.cachyos_first_boot_setup,
+                            "Auto-install CachyOS essentials on first boot (System update, GPU drivers via chwd, Octopi App Store, Package Installer, Cachy Updater, System Monitor)",
+                        );
+                        ui.indent("cachyos_gaming_indent", |ui| {
+                            ui.add_enabled(
+                                self.state.cachyos_first_boot_setup,
+                                egui::Checkbox::new(
+                                    &mut self.state.cachyos_install_gaming,
+                                    "Also install CachyOS Gaming Stack (Steam, Proton, Lutris, Heroic, MangoHud, GameMode — ~2-3 GiB)",
+                                ),
+                            );
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Runs once in the background after Wi-Fi/Ethernet connects, shows desktop notifications, skips any step that errors, and logs to /var/log/winlux-cachyos-setup.log.",
+                                )
+                                .size(10.5)
+                                .color(COL_DIM),
+                            )
+                            .wrap(),
+                        );
+                    }
                     if self.state.source_kind == InstallSourceKind::Bundle {
                         let has_sb = self.artifacts.has_secure_boot();
                         if !has_sb {
@@ -2995,6 +3031,18 @@ impl WinLuxApp {
                                 "First Boot",
                                 "WinLux Converter unpacks official ISO -> persistent loop disk (~60-90s), then reboots into Linux",
                             );
+                            if self.state.distro_id == "cachyos" {
+                                let cachy_lbl = if self.state.cachyos_first_boot_setup
+                                    && self.state.cachyos_install_gaming
+                                {
+                                    "Essentials + Gaming Stack (auto on first boot, skip-on-error)"
+                                } else if self.state.cachyos_first_boot_setup {
+                                    "Essentials: Update, GPU drivers (chwd), Octopi, Updater, System Monitor"
+                                } else {
+                                    "Disabled (minimal live ISO base)"
+                                };
+                                summary_row(ui, "CachyOS Setup", cachy_lbl);
+                            }
                         }
                         InstallSourceKind::Iso => {
                             let src = if self.state.iso_source_path.trim().is_empty() {

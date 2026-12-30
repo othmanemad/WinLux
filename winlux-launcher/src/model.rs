@@ -339,6 +339,8 @@ pub struct WinLuxState {
     pub post_install_script_path: String,
     pub post_install_run_as: PostInstallRunAs,
     pub post_install_auto_run: bool,
+    pub cachyos_first_boot_setup: bool,
+    pub cachyos_install_gaming: bool,
     pub mode: InstallMode,
     pub target_drive: String,
     pub install_folder: String,
@@ -374,6 +376,8 @@ impl WinLuxState {
             post_install_script_path: String::new(),
             post_install_run_as: PostInstallRunAs::User,
             post_install_auto_run: true,
+            cachyos_first_boot_setup: true,
+            cachyos_install_gaming: false,
             mode: InstallMode::LoopNtfs,
             target_drive: "C".to_string(),
             install_folder: format!("C:\\WinLux\\{safe_id}"),
@@ -658,6 +662,10 @@ impl WinLuxState {
             host_uuid: self.host_uuid.clone().unwrap_or_default(),
             efi_dir: self.efi_dir_name(),
             delete_iso_after: self.iso_copy_to_install_dir && self.delete_iso_after_convert,
+            cachyos_first_boot_setup: self.cachyos_first_boot_setup && self.distro_id == "cachyos",
+            cachyos_install_gaming: self.cachyos_first_boot_setup
+                && self.cachyos_install_gaming
+                && self.distro_id == "cachyos",
             linux: LinuxSection {
                 username: self.username.trim().to_string(),
                 password: self.password.clone(),
@@ -682,6 +690,10 @@ pub struct ConvertConfig {
     pub host_uuid: String,
     pub efi_dir: String,
     pub delete_iso_after: bool,
+    #[serde(default)]
+    pub cachyos_first_boot_setup: bool,
+    #[serde(default)]
+    pub cachyos_install_gaming: bool,
     pub linux: LinuxSection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_install: Option<PostInstallSection>,
@@ -1128,7 +1140,19 @@ mod tests {
         assert_eq!(cfg.loop_rel_path, "/WinLux/cachyos/cachyos.img");
         assert_eq!(cfg.efi_dir, "WinLux-cachyos");
         assert!(cfg.delete_iso_after);
+        assert!(cfg.cachyos_first_boot_setup);
+        assert!(!cfg.cachyos_install_gaming);
         assert_eq!(cfg.linux.password, "secret123");
+
+        s.cachyos_install_gaming = true;
+        let cfg_gaming = s.to_convert_config();
+        assert!(cfg_gaming.cachyos_first_boot_setup);
+        assert!(cfg_gaming.cachyos_install_gaming);
+
+        let non_cachy = WinLuxState::for_distro("ubuntu", "Ubuntu", "winlux-ubuntu", 32);
+        let cfg_non_cachy = non_cachy.to_convert_config();
+        assert!(!cfg_non_cachy.cachyos_first_boot_setup);
+        assert!(!cfg_non_cachy.cachyos_install_gaming);
 
         let grub = generate_converter_grub_cfg(&s);
         assert!(grub.contains("\"($host)/WinLux/cachyos/converter/vmlinuz-converter\""));
