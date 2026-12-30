@@ -1,0 +1,66 @@
+name: Build & Test WinLux Converter
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'converter-builder/**'
+      - 'distro-builder/common/**'
+      - 'distro-builder/debian-ubuntu/winlux-*'
+      - 'distro-builder/fedora-nobara/95winlux-loop/**'
+      - '.github/workflows/build-converter.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & QEMU UEFI test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            curl cpio zstd kmod \
+            grub-efi-amd64-bin grub-common \
+            debootstrap squashfs-tools xorriso parted dosfstools ntfs-3g \
+            qemu-system-x86 ovmf
+
+      - name: Build winlux-converter (vmlinuz + initramfs + GRUB EFI)
+        run: |
+          chmod +x converter-builder/*.sh distro-builder/common/*.sh distro-builder/debian-ubuntu/* distro-builder/fedora-nobara/95winlux-loop/*
+          sudo ./converter-builder/build-converter.sh "$PWD/out-converter"
+
+      - name: End-to-End QEMU UEFI Conversion & Persistent Boot Test
+        run: |
+          sudo ./converter-builder/test-converter-qemu.sh "$PWD/out-converter"
+
+      - name: Publish converter-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="converter-latest"
+          cat > /tmp/converter-notes.md <<EOF
+          ## WinLux Universal ISO-to-Persistent Converter (\`${GITHUB_SHA::7}\`)
+
+          100% distro-neutral Alpine Linux converter boot image (\`vmlinuz-converter\` + \`initramfs-converter.img\` + \`winlux-grubx64.efi\`) used by WinLux to convert any user-supplied official Linux \`.iso\` locally into a persistent \`ext4\`/\`btrfs\` loop installation.
+
+          - **Verified end-to-end** in automated 2-boot QEMU OVMF UEFI CI (NTFS mount → ISO squashfs unpack → chroot \`winlux-loop\` initramfs rebuild → user creation & password scrubbing → Stage-2 persistent loop boot & file persistence check).
+          - Built from \`${GITHUB_SHA}\` on $(date -u +%Y-%m-%dT%H:%M:%SZ).
+          - Contains **zero** third-party desktop distro images.
+          EOF
+
+          gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            && gh release edit "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "WinLux Universal ISO Converter" --prerelease --notes-file /tmp/converter-notes.md \
+            || gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "WinLux Universal ISO Converter" --prerelease --notes-file /tmp/converter-notes.md
+
+          gh release upload "$TAG" -R "${{ github.repository }}" --clobber \
+            "$PWD/out-converter/vmlinuz-converter" \
+            "$PWD/out-converter/initramfs-converter.img" \
+            "$PWD/out-converter/winlux-grubx64.efi" \
+            "$PWD/out-converter/SHA256SUMS.txt"

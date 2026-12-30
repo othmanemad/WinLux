@@ -5,6 +5,7 @@ build() {
     add_module "ntfs3"
     add_module "exfat"
     add_module "vfat"
+    add_module "nls_utf8"
     add_module "ext4"
     add_module "btrfs"
     add_module "nvme"

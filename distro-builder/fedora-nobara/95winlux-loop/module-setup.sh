@@ -4,7 +4,7 @@ check() { return 0; }
 depends() { echo base; }
 
 installkernel() {
-    hostonly="" instmods ntfs3 exfat vfat loop ext4 btrfs nvme ahci vmd usb_storage uas sdhci_pci mmc_block
+    hostonly="" instmods ntfs3 exfat vfat nls_utf8 loop ext4 btrfs nvme ahci vmd usb_storage uas sdhci_pci mmc_block virtio_blk virtio_pci virtio_scsi
 }
 
 install() {
