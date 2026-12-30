@@ -11,6 +11,7 @@ const LATEST_STABLE_API: &str =
 #[derive(Debug, Clone)]
 pub enum UpdateEvent {
     Status(String),
+    Available { tag: String },
     UpToDate(String),
     Relaunching(String),
     Failed(String),
@@ -48,6 +49,21 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
         }
     }
     None
+}
+
+pub fn start_update_check(tx: Sender<UpdateEvent>) {
+    thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            if let Err(err) = run_windows_update_check(&tx) {
+                let _ = tx.send(UpdateEvent::Failed(format!("{err:#}")));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = tx;
+        }
+    });
 }
 
 pub fn start_manual_update(tx: Sender<UpdateEvent>) {
@@ -111,11 +127,7 @@ fn file_sha256_lower(path: &std::path::Path) -> anyhow::Result<String> {
 }
 
 #[cfg(windows)]
-fn run_windows_update(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
-    let _ = tx.send(UpdateEvent::Status(
-        "Checking latest GitHub build...".to_string(),
-    ));
-
+fn fetch_latest_release_meta() -> anyhow::Result<(String, String, String)> {
     let meta_script = format!(
         "$ErrorActionPreference = 'Stop'\n\
          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
@@ -140,29 +152,67 @@ fn run_windows_update(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
     let meta: serde_json::Value = serde_json::from_str(&meta_json)
         .map_err(|e| anyhow::anyhow!("Invalid release metadata JSON: {e}"))?;
 
-    let tag = meta["tag"].as_str().unwrap_or("latest");
-    let exe_url = meta["exeUrl"].as_str().unwrap_or("");
-    let sums_url = meta["sumsUrl"].as_str().unwrap_or("");
-
+    let tag = meta["tag"].as_str().unwrap_or("latest").to_string();
+    let exe_url = meta["exeUrl"].as_str().unwrap_or("").to_string();
+    let sums_url = meta["sumsUrl"].as_str().unwrap_or("").to_string();
     if exe_url.is_empty() {
         anyhow::bail!("Release '{tag}' does not contain WinLux.exe.");
     }
+    Ok((tag, exe_url, sums_url))
+}
+
+#[cfg(windows)]
+fn fetch_expected_exe_hash(sums_url: &str) -> anyhow::Result<Option<String>> {
+    if sums_url.is_empty() {
+        return Ok(None);
+    }
+    let escaped_sums_url = sums_url.replace('\'', "''");
+    let sums_text = run_ps(&format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
+         $r = Invoke-WebRequest -Uri '{escaped_sums_url}' -Headers @{{ 'User-Agent' = 'WinLux-Updater' }} -UseBasicParsing -TimeoutSec 20\n\
+         $r.Content"
+    ))?;
+    Ok(parse_sha256_for_asset(&sums_text, "WinLux.exe"))
+}
+
+#[cfg(windows)]
+fn run_windows_update_check(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
+    let (tag, _exe_url, sums_url) = fetch_latest_release_meta()?;
+    let current_exe = std::env::current_exe()
+        .map_err(|e| anyhow::anyhow!("Cannot locate running executable: {e}"))?;
+    let current_hash = file_sha256_lower(&current_exe)?;
+    let expected_hash = fetch_expected_exe_hash(&sums_url)?;
+    match expected_hash {
+        Some(ref exp) if exp == &current_hash => {
+            let _ = tx.send(UpdateEvent::UpToDate(format!(
+                "WinLux is up to date ({tag})."
+            )));
+        }
+        Some(_) => {
+            let _ = tx.send(UpdateEvent::Available { tag });
+        }
+        None => {
+            let _ = tx.send(UpdateEvent::UpToDate(format!(
+                "No checksum published for {tag}; skipping update indicator."
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_windows_update(tx: &Sender<UpdateEvent>) -> anyhow::Result<()> {
+    let _ = tx.send(UpdateEvent::Status(
+        "Checking latest GitHub build...".to_string(),
+    ));
+
+    let (tag, exe_url, sums_url) = fetch_latest_release_meta()?;
 
     let current_exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("Cannot locate running executable: {e}"))?;
     let current_hash = file_sha256_lower(&current_exe)?;
-
-    let mut expected_hash: Option<String> = None;
-    if !sums_url.is_empty() {
-        let escaped_sums_url = sums_url.replace('\'', "''");
-        let sums_text = run_ps(&format!(
-            "$ErrorActionPreference = 'Stop'\n\
-             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
-             $r = Invoke-WebRequest -Uri '{escaped_sums_url}' -Headers @{{ 'User-Agent' = 'WinLux-Updater' }} -UseBasicParsing -TimeoutSec 20\n\
-             $r.Content"
-        ))?;
-        expected_hash = parse_sha256_for_asset(&sums_text, "WinLux.exe");
-    }
+    let expected_hash = fetch_expected_exe_hash(&sums_url)?;
 
     if let Some(ref exp) = expected_hash {
         if exp == &current_hash {

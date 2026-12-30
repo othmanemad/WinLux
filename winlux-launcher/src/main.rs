@@ -117,6 +117,9 @@ struct WinLuxApp {
     uninstall_confirm: Option<(usize, UninstallStage)>,
     update_rx: Option<Receiver<UpdateEvent>>,
     updating: bool,
+    checking_update: bool,
+    manual_update_check: bool,
+    update_available: Option<String>,
     update_status: String,
 }
 
@@ -175,7 +178,7 @@ impl WinLuxApp {
         let mut iso_info = IsoProbeInfo::default();
         iso_info.external_grub_efi = sysprobe::find_bundled_grub_efi();
 
-        Self {
+        let mut app = Self {
             tab: NavTab::Dashboard,
             step: WizardStep::SelectDistro,
             catalog,
@@ -207,8 +210,13 @@ impl WinLuxApp {
             uninstall_confirm: None,
             update_rx: None,
             updating: false,
+            checking_update: false,
+            manual_update_check: false,
+            update_available: None,
             update_status: String::new(),
-        }
+        };
+        app.start_background_update_check(false);
+        app
     }
 
     fn set_toast(&mut self, kind: ToastKind, text: impl Into<String>) {
@@ -488,6 +496,17 @@ impl WinLuxApp {
         }
     }
 
+    fn start_background_update_check(&mut self, manual: bool) {
+        if self.updating || self.checking_update {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.checking_update = true;
+        self.manual_update_check = manual;
+        updater::start_update_check(tx);
+    }
+
     fn trigger_manual_update(&mut self) {
         if self.updating {
             return;
@@ -495,6 +514,8 @@ impl WinLuxApp {
         let (tx, rx) = mpsc::channel();
         self.update_rx = Some(rx);
         self.updating = true;
+        self.checking_update = false;
+        self.manual_update_check = false;
         self.update_status = "Checking latest build...".to_string();
         updater::start_manual_update(tx);
     }
@@ -512,10 +533,30 @@ impl WinLuxApp {
                 UpdateEvent::Status(msg) => {
                     self.update_status = msg;
                 }
+                UpdateEvent::Available { tag } => {
+                    self.update_available = Some(tag.clone());
+                    self.update_status.clear();
+                    if self.manual_update_check {
+                        self.set_toast(
+                            ToastKind::Info,
+                            format!(
+                                "New update available ({tag})! Click Update WinLux at the bottom-left."
+                            ),
+                        );
+                    }
+                    self.checking_update = false;
+                    self.manual_update_check = false;
+                    done = true;
+                }
                 UpdateEvent::UpToDate(msg) => {
-                    self.update_status = "Up to date".to_string();
-                    self.set_toast(ToastKind::Success, msg);
+                    self.update_available = None;
+                    self.update_status.clear();
+                    if self.manual_update_check || self.updating {
+                        self.set_toast(ToastKind::Success, msg);
+                    }
                     self.updating = false;
+                    self.checking_update = false;
+                    self.manual_update_check = false;
                     done = true;
                 }
                 UpdateEvent::Relaunching(msg) => {
@@ -523,9 +564,17 @@ impl WinLuxApp {
                     self.set_toast(ToastKind::Success, msg);
                 }
                 UpdateEvent::Failed(msg) => {
-                    self.update_status = "Update failed".to_string();
-                    self.set_toast(ToastKind::Error, format!("Update failed: {msg}"));
+                    if self.updating || self.manual_update_check {
+                        self.update_status = if self.updating {
+                            "Update failed".to_string()
+                        } else {
+                            String::new()
+                        };
+                        self.set_toast(ToastKind::Error, format!("Update failed: {msg}"));
+                    }
                     self.updating = false;
+                    self.checking_update = false;
+                    self.manual_update_check = false;
                     done = true;
                 }
             }
@@ -625,7 +674,7 @@ impl WinLuxApp {
             ui.add_space(4.0);
         }
 
-        // Bottom Update button + System Health Card — anchored at bottom-left, always visible!
+        // Bottom System Health Card + conditional Update WinLux button (only shown when update is available or updating)
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
             ui.add_space(2.0);
             let ver_line = if !self.update_status.is_empty() {
@@ -641,35 +690,77 @@ impl WinLuxApp {
                 )
                 .wrap(),
             );
-            ui.add_space(4.0);
-            let update_label = if self.updating {
-                "Updating..."
-            } else {
-                "Update WinLux"
-            };
-            let update_btn = egui::Button::new(
-                RichText::new(update_label)
-                    .size(12.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            )
-            .fill(if self.updating {
-                COL_ELEVATED
-            } else {
-                COL_PRIMARY_BG
-            })
-            .stroke(Stroke::new(
-                1.0_f32,
-                if self.updating {
+            if self.update_available.is_some() || self.updating {
+                ui.add_space(4.0);
+                let fill = if self.updating {
+                    COL_ELEVATED
+                } else {
+                    COL_SUCCESS_BG
+                };
+                let border = if self.updating {
                     COL_BORDER_STRONG
                 } else {
-                    COL_PRIMARY
-                },
-            ))
-            .corner_radius(CornerRadius::same(7))
-            .min_size(Vec2::new(ui.available_width(), 30.0));
-            if ui.add_enabled(!self.updating, update_btn).clicked() {
-                self.trigger_manual_update();
+                    COL_SUCCESS
+                };
+                let icon_col = if self.updating {
+                    COL_MUTED
+                } else {
+                    COL_SUCCESS
+                };
+                let update_label = if self.updating {
+                    "Updating...".to_string()
+                } else if let Some(ref tag) = self.update_available {
+                    format!("Update Available ({tag})")
+                } else {
+                    "Update WinLux".to_string()
+                };
+                let desired = Vec2::new(ui.available_width(), 32.0);
+                let (rect, resp) = ui.allocate_exact_size(
+                    desired,
+                    if self.updating {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::click()
+                    },
+                );
+                let bg = if !self.updating && resp.hovered() {
+                    Color32::from_rgb(12, 50, 28)
+                } else {
+                    fill
+                };
+                ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(7),
+                    Stroke::new(1.1_f32, border),
+                    egui::StrokeKind::Inside,
+                );
+                // Vector upward-arrow update icon (zero missing glyphs)
+                let cx = rect.left() + 18.0;
+                let cy = rect.center().y;
+                ui.painter().circle_stroke(Pos2::new(cx, cy), 7.5, Stroke::new(1.3_f32, icon_col));
+                ui.painter().line_segment(
+                    [Pos2::new(cx, cy + 4.0), Pos2::new(cx, cy - 3.5)],
+                    Stroke::new(1.5_f32, icon_col),
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(cx - 3.2, cy - 0.5), Pos2::new(cx, cy - 3.8)],
+                    Stroke::new(1.5_f32, icon_col),
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(cx + 3.2, cy - 0.5), Pos2::new(cx, cy - 3.8)],
+                    Stroke::new(1.5_f32, icon_col),
+                );
+                ui.painter().text(
+                    Pos2::new(rect.left() + 33.0, cy),
+                    egui::Align2::LEFT_CENTER,
+                    update_label,
+                    egui::FontId::proportional(11.5),
+                    Color32::WHITE,
+                );
+                if !self.updating && resp.clicked() {
+                    self.trigger_manual_update();
+                }
             }
             ui.add_space(8.0);
             egui::Frame::new()
@@ -1436,6 +1527,15 @@ impl WinLuxApp {
     }
 
     fn render_step_select(&mut self, ui: &mut egui::Ui) {
+        alert_banner(
+            ui,
+            COL_PRIMARY,
+            COL_PRIMARY_BG,
+            "Want a permanent Linux installation?",
+            "Choose Official Persistent Bundle (or Local Bundle) so all your files, folders, apps, and settings in each session are saved for your next login. Standard .iso images boot a temporary live session.",
+        );
+        ui.add_space(10.0);
+
         // Search + family filter row (wrapped safely)
         ui.horizontal_wrapped(|ui| {
             ui.add(
@@ -1744,14 +1844,14 @@ impl WinLuxApp {
                             });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            let reserve = if cfg!(windows) { 275.0 } else { 165.0 };
-                            let edit_w = (ui.available_width() - reserve).max(160.0);
+                            let reserve = if cfg!(windows) { 298.0 } else { 165.0 };
+                            let edit_w = (ui.available_width() - reserve).max(150.0);
                             let dl_edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.official_bundle_dl_dir)
                                     .desired_width(edit_w)
                                     .hint_text(
                                         RichText::new(
-                                            "No download folder selected — click Browse Folder...",
+                                            "No download folder selected — click Download location...",
                                         )
                                         .color(COL_DIM),
                                     ),
@@ -1771,7 +1871,10 @@ impl WinLuxApp {
                             }
                             #[cfg(windows)]
                             if ui
-                                .add_enabled(!self.bundle_downloading, ghost_button("Browse Folder"))
+                                .add_enabled(
+                                    !self.bundle_downloading,
+                                    ghost_button("Download location"),
+                                )
                                 .clicked()
                             {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
@@ -3048,31 +3151,47 @@ impl WinLuxApp {
                             };
                             summary_row(ui, "Windows Fast Startup", fs_str);
                         });
-                    if self.snapshot.is_windows && self.snapshot.fast_startup_enabled == Some(true)
-                    {
-                        ui.add_space(10.0);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let check_lbl = if self.checking_update {
+                            "Checking for Updates..."
+                        } else {
+                            "Check for Updates"
+                        };
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Disable Fast Startup (powercfg /h off)")
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(COL_WARNING_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_WARNING))
-                                .corner_radius(CornerRadius::same(8)),
+                            .add_enabled(
+                                !self.checking_update && !self.updating,
+                                ghost_button(check_lbl),
                             )
                             .clicked()
                         {
-                            match disable_fast_startup() {
-                                Ok(msg) => {
-                                    self.set_toast(ToastKind::Success, msg);
-                                    self.snapshot = probe_system();
+                            self.start_background_update_check(true);
+                        }
+                        if self.snapshot.is_windows && self.snapshot.fast_startup_enabled == Some(true)
+                        {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Disable Fast Startup (powercfg /h off)")
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(COL_WARNING_BG)
+                                    .stroke(Stroke::new(1.0_f32, COL_WARNING))
+                                    .corner_radius(CornerRadius::same(8)),
+                                )
+                                .clicked()
+                            {
+                                match disable_fast_startup() {
+                                    Ok(msg) => {
+                                        self.set_toast(ToastKind::Success, msg);
+                                        self.snapshot = probe_system();
+                                    }
+                                    Err(e) => self.set_toast(ToastKind::Error, format!("{e:#}")),
                                 }
-                                Err(e) => self.set_toast(ToastKind::Error, format!("{e:#}")),
                             }
                         }
-                    }
+                    });
                 });
 
                 ui.add_space(10.0);
@@ -3249,7 +3368,7 @@ impl eframe::App for WinLuxApp {
         self.poll_deploy();
         self.poll_update();
         self.poll_bundle_download();
-        if self.installing || self.updating || self.bundle_downloading {
+        if self.installing || self.updating || self.checking_update || self.bundle_downloading {
             ctx.request_repaint();
         }
 
