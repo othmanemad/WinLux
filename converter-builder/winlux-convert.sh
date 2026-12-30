@@ -8,14 +8,27 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# Keep kernel console loglevel quiet so benign block/driver notices never flood the UI
+# (full kernel messages remain readable via dmesg).
+echo "2 4 1 3" > /proc/sys/kernel/printk 2>/dev/null || dmesg -n 2 2>/dev/null || true
+
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || mount -t tmpfs dev /dev
-mkdir -p /dev/pts /run /mnt/host /mnt/iso /mnt/sfs /mnt/src /mnt/target /mnt/esp
+# Standard POSIX /dev symlinks (required by mkinitcpio, dracut, bash process substitution)
+[ -e /dev/fd ]     || ln -sf /proc/self/fd /dev/fd
+[ -e /dev/stdin ]  || ln -sf /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -sf /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -sf /proc/self/fd/2 /dev/stderr
+
+mkdir -p /dev/pts /dev/shm /run /tmp /mnt/host /mnt/iso /mnt/sfs /mnt/src /mnt/target /mnt/esp
 mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
 mount -t tmpfs tmpfs /run 2>/dev/null || true
+mount -t tmpfs tmpfs /tmp 2>/dev/null || true
 [ -d /sys/firmware/efi/efivars ] && mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
 
 LOG_FILE=""
 TEST_POWEROFF="0"
+LOOP_DEV=""
 
 log() {
   printf '%s\n' "$*"
@@ -24,24 +37,52 @@ log() {
   fi
 }
 
+_cleanup_mounts() {
+  umount -l /mnt/target/run 2>/dev/null || true
+  umount -l /mnt/target/sys 2>/dev/null || true
+  umount -l /mnt/target/proc 2>/dev/null || true
+  umount -l /mnt/target/dev/pts 2>/dev/null || true
+  umount -l /mnt/target/dev/shm 2>/dev/null || true
+  umount -l /mnt/target/dev 2>/dev/null || true
+  sync
+  umount /mnt/target 2>/dev/null || umount -l /mnt/target 2>/dev/null || true
+  if [ -n "$LOOP_DEV" ]; then
+    losetup -d "$LOOP_DEV" 2>/dev/null || true
+    LOOP_DEV=""
+  fi
+  umount /mnt/src 2>/dev/null || umount -l /mnt/src 2>/dev/null || true
+  umount /mnt/sfs 2>/dev/null || umount -l /mnt/sfs 2>/dev/null || true
+  umount /mnt/iso 2>/dev/null || umount -l /mnt/iso 2>/dev/null || true
+  umount /mnt/esp 2>/dev/null || umount -l /mnt/esp 2>/dev/null || true
+}
+
 fail_and_halt() {
+  _err_msg="$*"
+  _cleanup_mounts
   log ""
   log "============================================================"
-  log "WINLUX CONVERTER ERROR: $*"
+  log "WINLUX CONVERTER ERROR: ${_err_msg}"
   log "============================================================"
-  if [ -n "$LOG_FILE" ]; then
+  if [ -n "$LOG_FILE" ] && [ -f "$LOG_FILE" ]; then
+    printf '\n--- Last 20 lines of %s ---\n' "$LOG_FILE"
+    tail -n 20 "$LOG_FILE" 2>/dev/null || true
+    printf '%s\n' "------------------------------------------------------------"
     log "Full log saved to: $LOG_FILE"
   fi
   sync
   if [ "$TEST_POWEROFF" = "1" ]; then
     log "WINLUX_TEST_RESULT=FAIL"
+    umount /mnt/host 2>/dev/null || umount -l /mnt/host 2>/dev/null || true
+    sync
     poweroff -f
   fi
-  log "Press Enter to reboot back to Windows, or type 'sh' for a debug shell."
+  printf '%s\n' "Press Enter to reboot back to Windows, or type 'sh' for a debug shell."
   read -r ans || true
   if [ "$ans" = "sh" ]; then
     exec /bin/sh
   fi
+  umount /mnt/host 2>/dev/null || umount -l /mnt/host 2>/dev/null || true
+  sync
   reboot -f
 }
 
@@ -49,7 +90,14 @@ _mount_host() {
   _dev="$1"
   _mnt="$2"
   mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -t ntfs3 -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -t ntfs3 -o rw,force,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
+  if command -v ntfs-3g >/dev/null 2>&1; then
+    modprobe fuse 2>/dev/null || true
+    ntfs-3g -o rw,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0
+    ntfs-3g -o rw,remove_hiberfile,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0
+  fi
   mount -t exfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -t vfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
@@ -73,11 +121,12 @@ done
 
 log "[1/7] Loading storage and filesystem kernel modules..."
 for mod in \
-  virtio_pci virtio_blk virtio_scsi \
-  nvme nvme_core ahci libahci sd_mod sr_mod vmd \
+  virtio_pci virtio_blk virtio_scsi vmw_pvscsi hv_storvsc \
+  nvme nvme_core ahci libahci sd_mod sr_mod vmd dm_mod \
   xhci_hcd xhci_pci ehci_hcd ehci_pci ohci_hcd usb_storage uas \
-  usbhid hid_generic hid_multitouch \
-  loop iso9660 udf squashfs overlay ext4 btrfs ntfs3 exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 \
+  sdhci sdhci_pci mmc_block \
+  usbhid hid_generic hid_multitouch i8042 atkbd \
+  loop iso9660 udf squashfs overlay ext4 btrfs ntfs3 fuse exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 \
   efivarfs simpledrm; do
   modprobe "$mod" 2>/dev/null || true
 done
@@ -124,10 +173,10 @@ if [ -z "$HOST_DEV" ]; then
   done
 fi
 
-[ -n "$HOST_DEV" ] || fail_and_halt "Could not locate Windows partition containing ${CONVERT_REL}."
+[ -n "$HOST_DEV" ] || fail_and_halt "Could not locate Windows partition containing ${CONVERT_REL}. If BitLocker is enabled or Fast Startup locked the drive, disable them in Windows first."
 
 if ! grep -q " /mnt/host " /proc/mounts 2>/dev/null; then
-  _mount_host "$HOST_DEV" /mnt/host || fail_and_halt "Failed to mount host partition ${HOST_DEV}."
+  _mount_host "$HOST_DEV" /mnt/host || fail_and_halt "Failed to mount host partition ${HOST_DEV}. Disable Windows Fast Startup (powercfg /h off) and run chkdsk on that drive."
 fi
 
 CONVERT_JSON="/mnt/host${CONVERT_REL}"
@@ -174,14 +223,16 @@ mount -o loop,ro "$ISO_FILE" /mnt/iso || fail_and_halt "Failed to loop-mount ${I
 LOOP_DEV="$(losetup -f --show "$LOOP_FILE")"
 [ -n "$LOOP_DEV" ] || fail_and_halt "losetup failed for ${LOOP_FILE}."
 
+# Always disable discard and lazy inode/journal zeroing so ntfs3 never sees unsupported WRITE_ZEROES requests.
 LABEL="WINLUX_$(printf '%s' "$DISTRO_ID" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9_' | cut -c1-9)"
 if [ "$ROOT_FS" = "btrfs" ]; then
-  mkfs.btrfs -f -L "$LABEL" "$LOOP_DEV" >> "$LOG_FILE" 2>&1 || fail_and_halt "mkfs.btrfs failed."
-  mount -o compress=zstd:1,noatime "$LOOP_DEV" /mnt/target || fail_and_halt "mount btrfs target failed."
+  mkfs.btrfs -f -K -L "$LABEL" "$LOOP_DEV" >> "$LOG_FILE" 2>&1 || fail_and_halt "mkfs.btrfs failed."
+  mount -o compress=zstd:1,noatime,nodiscard "$LOOP_DEV" /mnt/target || fail_and_halt "mount btrfs target failed."
 else
   ROOT_FS="ext4"
-  mkfs.ext4 -F -O ^orphan_file -L "$LABEL" "$LOOP_DEV" >> "$LOG_FILE" 2>&1 || fail_and_halt "mkfs.ext4 failed."
-  mount -o noatime "$LOOP_DEV" /mnt/target || fail_and_halt "mount ext4 target failed."
+  mkfs.ext4 -F -O ^orphan_file -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -L "$LABEL" "$LOOP_DEV" >> "$LOG_FILE" 2>&1 \
+    || fail_and_halt "mkfs.ext4 failed."
+  mount -o noatime,nodiscard,noinit_itable "$LOOP_DEV" /mnt/target || fail_and_halt "mount ext4 target failed."
 fi
 
 ROOT_UUID="$(blkid -s UUID -o value "$LOOP_DEV" 2>/dev/null || dumpe2fs -h "$LOOP_DEV" 2>/dev/null | awk '/Filesystem UUID:/ {print $3}')"
@@ -191,30 +242,40 @@ log "  Formatted ${LOOP_DEV} as ${ROOT_FS} (UUID=${ROOT_UUID})"
 log "[4/7] Extracting official Linux root filesystem (this takes 1-2 minutes)..."
 UNPACKED="0"
 
+# Detect ostree/bootc installer-only ISOs (e.g. Bazzite / Silverblue / Kinoite) before unpacking
+if [ -d /mnt/iso/ostree ] || [ -d /mnt/iso/container ] \
+   || { [ -f /mnt/iso/.treeinfo ] && grep -qiE 'ostree|silverblue|kinoite|bazzite' /mnt/iso/.treeinfo 2>/dev/null; }; then
+  fail_and_halt "This ISO is an immutable ostree/bootc installer image (like Bazzite/Silverblue) rather than a live desktop squashfs. Use a standard desktop ISO (CachyOS, Ubuntu, Fedora Workstation, Nobara, Linux Mint, EndeavourOS, Debian Live)."
+fi
+
 # Case 1: Fedora / Nobara LiveOS/squashfs.img
 if [ -f /mnt/iso/LiveOS/squashfs.img ]; then
   log "  Detected Fedora/Nobara LiveOS/squashfs.img layout"
   mount -o loop,ro /mnt/iso/LiveOS/squashfs.img /mnt/sfs || fail_and_halt "Mount LiveOS/squashfs.img failed."
   if [ -f /mnt/sfs/LiveOS/rootfs.img ]; then
     mount -o loop,ro /mnt/sfs/LiveOS/rootfs.img /mnt/src || fail_and_halt "Mount LiveOS/rootfs.img failed."
-    rsync -aHAX --info=progress2 /mnt/src/ /mnt/target/ || fail_and_halt "rsync from LiveOS/rootfs.img failed."
+    rsync -aHAX --info=progress2 /mnt/src/ /mnt/target/ || fail_and_halt "rsync from LiveOS/rootfs.img failed (check if allocated disk size is large enough)."
     umount /mnt/src 2>/dev/null || true
   else
-    rsync -aHAX --info=progress2 /mnt/sfs/ /mnt/target/ || fail_and_halt "rsync from LiveOS/squashfs.img failed."
+    rsync -aHAX --info=progress2 /mnt/sfs/ /mnt/target/ || fail_and_halt "rsync from LiveOS/squashfs.img failed (check if allocated disk size is large enough)."
   fi
   umount /mnt/sfs 2>/dev/null || true
   UNPACKED="1"
 fi
 
-# Case 2: Ubuntu 24.04+ layered casper squashfs (minimal -> minimal.standard)
+# Case 2: Ubuntu 24.04+ layered casper squashfs (minimal -> minimal.standard -> minimal.standard.en)
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/casper/minimal.squashfs ]; then
   log "  Detected Ubuntu 24.04+ layered casper squashfs layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.squashfs || fail_and_halt "unsquashfs minimal.squashfs failed."
+  unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.squashfs || fail_and_halt "unsquashfs minimal.squashfs failed (check if allocated disk size is large enough)."
   if [ -f /mnt/iso/casper/minimal.standard.squashfs ]; then
     unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.squashfs || fail_and_halt "unsquashfs minimal.standard.squashfs failed."
   fi
   if [ -f /mnt/iso/casper/minimal.standard.en.squashfs ]; then
     unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.en.squashfs || true
+  fi
+  if [ -z "$(ls /mnt/target/lib/modules /mnt/target/usr/lib/modules 2>/dev/null)" ] && [ -f /mnt/iso/casper/minimal.standard.live.squashfs ]; then
+    log "  Extracting kernel/modules layer from minimal.standard.live.squashfs..."
+    unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.live.squashfs || true
   fi
   UNPACKED="1"
 fi
@@ -222,7 +283,7 @@ fi
 # Case 3: Classic Casper (Ubuntu 22.04 / Linux Mint / Pop!_OS)
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/casper/filesystem.squashfs ]; then
   log "  Detected Casper filesystem.squashfs layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/casper/filesystem.squashfs || fail_and_halt "unsquashfs casper/filesystem.squashfs failed."
+  unsquashfs -f -d /mnt/target /mnt/iso/casper/filesystem.squashfs || fail_and_halt "unsquashfs casper/filesystem.squashfs failed (check if allocated disk size is large enough)."
   UNPACKED="1"
 fi
 
@@ -231,7 +292,7 @@ if [ "$UNPACKED" = "0" ]; then
   AIROOTFS="$(find /mnt/iso -maxdepth 3 -type f -name 'airootfs.sfs' 2>/dev/null | head -n1 || true)"
   if [ -n "$AIROOTFS" ]; then
     log "  Detected Arch/CachyOS layout: ${AIROOTFS}"
-    unsquashfs -f -d /mnt/target "$AIROOTFS" || fail_and_halt "unsquashfs ${AIROOTFS} failed."
+    unsquashfs -f -d /mnt/target "$AIROOTFS" || fail_and_halt "unsquashfs ${AIROOTFS} failed (check if allocated disk size is large enough)."
     UNPACKED="1"
   else
     ROOTSFS="$(find /mnt/iso -maxdepth 3 -type f -name 'rootfs.sfs' 2>/dev/null | head -n1 || true)"
@@ -248,7 +309,7 @@ fi
 # Case 5: Debian Live
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/live/filesystem.squashfs ]; then
   log "  Detected Debian Live layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/live/filesystem.squashfs || fail_and_halt "unsquashfs live/filesystem.squashfs failed."
+  unsquashfs -f -d /mnt/target /mnt/iso/live/filesystem.squashfs || fail_and_halt "unsquashfs live/filesystem.squashfs failed (check if allocated disk size is large enough)."
   UNPACKED="1"
 fi
 
@@ -257,12 +318,15 @@ if [ "$UNPACKED" = "0" ]; then
   BIG_SFS="$(find /mnt/iso -maxdepth 4 -type f \( -name '*.squashfs' -o -name '*.sfs' \) -exec ls -S {} + 2>/dev/null | head -n1 || true)"
   [ -n "$BIG_SFS" ] || fail_and_halt "Could not locate a squashfs root filesystem inside ${ISO_FILE}."
   log "  Detected generic squashfs: ${BIG_SFS}"
-  unsquashfs -f -d /mnt/target "$BIG_SFS" || fail_and_halt "unsquashfs ${BIG_SFS} failed."
+  unsquashfs -f -d /mnt/target "$BIG_SFS" || fail_and_halt "unsquashfs ${BIG_SFS} failed (check if allocated disk size is large enough)."
   UNPACKED="1"
 fi
 
 log "[5/7] Configuring kernel, initramfs (winlux-loop), and Linux account..."
-mkdir -p /mnt/target/boot /mnt/target/mnt/host /mnt/target/etc /mnt/target/dev /mnt/target/proc /mnt/target/sys /mnt/target/run
+mkdir -p /mnt/target/boot /mnt/target/mnt/host /mnt/target/etc \
+         /mnt/target/dev /mnt/target/proc /mnt/target/sys /mnt/target/run \
+         /mnt/target/tmp /mnt/target/var/tmp
+chmod 1777 /mnt/target/tmp /mnt/target/var/tmp 2>/dev/null || true
 
 # Detect kernel version from /usr/lib/modules or /lib/modules
 KVER=""
@@ -279,6 +343,10 @@ EXISTING_VMLINUZ="$(find /mnt/target/boot -maxdepth 1 \( -type f -o -type l \) -
 if [ -z "$EXISTING_VMLINUZ" ]; then
   if [ -n "$KVER" ] && [ -f "/mnt/target/usr/lib/modules/${KVER}/vmlinuz" ]; then
     cp -f "/mnt/target/usr/lib/modules/${KVER}/vmlinuz" "/mnt/target/boot/vmlinuz-${KVER}"
+    log "  Copied kernel from /usr/lib/modules/${KVER}/vmlinuz -> /boot/vmlinuz-${KVER}"
+  elif [ -n "$KVER" ] && [ -f "/mnt/target/lib/modules/${KVER}/vmlinuz" ]; then
+    cp -f "/mnt/target/lib/modules/${KVER}/vmlinuz" "/mnt/target/boot/vmlinuz-${KVER}"
+    log "  Copied kernel from /lib/modules/${KVER}/vmlinuz -> /boot/vmlinuz-${KVER}"
   else
     ISO_VMLINUZ="$(find /mnt/iso -maxdepth 4 -type f -name 'vmlinuz*' 2>/dev/null | head -n1 || true)"
     if [ -n "$ISO_VMLINUZ" ]; then
@@ -292,28 +360,45 @@ if [ -z "$EXISTING_VMLINUZ" ]; then
   fi
 fi
 
-# Strip live-CD installer autostart & live-only configs
+# Strip live-CD installer autostart & live-only configs (without breaking SDDM themes)
 for pat in calamares ubiquity anaconda liveinst ubuntu-desktop-installer cachyos-live; do
   rm -f /mnt/target/etc/xdg/autostart/*${pat}*.desktop 2>/dev/null || true
   rm -f /mnt/target/home/*/Desktop/*${pat}*.desktop 2>/dev/null || true
 done
-rm -f /mnt/target/etc/mkinitcpio.conf.d/archiso.conf 2>/dev/null || true
+rm -f /mnt/target/etc/mkinitcpio.conf.d/*archiso*.conf 2>/dev/null || true
+for f in /mnt/target/etc/mkinitcpio.conf.d/*.conf; do
+  [ -f "$f" ] || continue
+  if grep -q 'archiso' "$f" 2>/dev/null; then
+    rm -f "$f"
+  fi
+done
 rm -f /mnt/target/etc/systemd/system/getty@tty1.service.d/autologin.conf 2>/dev/null || true
-rm -f /mnt/target/etc/sddm.conf.d/autologin.conf /mnt/target/etc/sddm.conf.d/kde_settings.conf 2>/dev/null || true
+for f in /mnt/target/etc/sddm.conf.d/*.conf; do
+  [ -f "$f" ] || continue
+  if grep -qiE 'liveuser|Autologin' "$f" 2>/dev/null; then
+    rm -f "$f"
+  fi
+done
+rm -f /mnt/target/etc/sddm.conf.d/autologin.conf 2>/dev/null || true
 
-# Disable SELinux on Fedora/Nobara/Bazzite loop images (unlabeled ext4)
+# Disable SELinux on Fedora/Nobara loop images (unlabeled ext4)
 USE_SELINUX_ZERO="0"
-if [ -d /mnt/target/etc/selinux ] || [ "$DISTRO_ID" = "fedora" ] || [ "$DISTRO_ID" = "nobara" ] || [ "$DISTRO_ID" = "bazzite" ]; then
+if [ -d /mnt/target/etc/selinux ] || [ "$DISTRO_ID" = "fedora" ] || [ "$DISTRO_ID" = "nobara" ]; then
   USE_SELINUX_ZERO="1"
   rm -f /mnt/target/etc/selinux/config
   mkdir -p /mnt/target/etc/selinux
   printf 'SELINUX=disabled\nSELINUXTYPE=targeted\n' > /mnt/target/etc/selinux/config
 fi
 
-# Write clean /etc/fstab for loop root
+# Write clean /etc/fstab for loop root (nodiscard prevents WRITE_ZEROES on NTFS loop)
+if [ "$ROOT_FS" = "btrfs" ]; then
+  FSTAB_OPTS="rw,noatime,nodiscard,compress=zstd:1"
+else
+  FSTAB_OPTS="rw,noatime,nodiscard"
+fi
 cat > /mnt/target/etc/fstab <<EOF
 # Generated by WinLux Local ISO-to-Persistent Converter
-UUID=${ROOT_UUID}  /  ${ROOT_FS}  rw,noatime  0  1
+UUID=${ROOT_UUID}  /  ${ROOT_FS}  ${FSTAB_OPTS}  0  1
 EOF
 
 # Write hostname, timezone, keymap
@@ -323,12 +408,28 @@ if [ -e "/mnt/target/usr/share/zoneinfo/${TIMEZONE}" ]; then
 fi
 printf 'KEYMAP=%s\n' "$KEYMAP" > /mnt/target/etc/vconsole.conf
 
-# Bind-mount virtual filesystems for chroot
-mount --bind /dev /mnt/target/dev
-mount --bind /dev/pts /mnt/target/dev/pts 2>/dev/null || true
-mount --bind /proc /mnt/target/proc
-mount --bind /sys /mnt/target/sys
-mount --bind /run /mnt/target/run 2>/dev/null || true
+# Mount dedicated chroot virtual filesystems (arch-chroot model so mountpoint -q /dev & /dev/fd always work)
+mount -t proc proc /mnt/target/proc
+mount -t sysfs sysfs /mnt/target/sys
+mount -t devtmpfs devtmpfs /mnt/target/dev 2>/dev/null || mount --bind /dev /mnt/target/dev
+mkdir -p /mnt/target/dev/pts /mnt/target/dev/shm
+mount -t devpts devpts /mnt/target/dev/pts -o mode=0620,gid=5 2>/dev/null \
+  || mount -t devpts devpts /mnt/target/dev/pts 2>/dev/null || true
+mount -t tmpfs tmpfs /mnt/target/dev/shm -o mode=1777 2>/dev/null || true
+mount -t tmpfs tmpfs /mnt/target/run -o mode=0755 2>/dev/null || true
+[ -e /mnt/target/dev/fd ]     || ln -sf /proc/self/fd /mnt/target/dev/fd
+[ -e /mnt/target/dev/stdin ]  || ln -sf /proc/self/fd/0 /mnt/target/dev/stdin
+[ -e /mnt/target/dev/stdout ] || ln -sf /proc/self/fd/1 /mnt/target/dev/stdout
+[ -e /mnt/target/dev/stderr ] || ln -sf /proc/self/fd/2 /mnt/target/dev/stderr
+
+# Sanity-check /dev inside chroot before invoking initramfs builders
+if [ ! -e /mnt/target/dev/fd ] || [ ! -c /mnt/target/dev/null ]; then
+  fail_and_halt "Chroot /dev setup failed (/dev/fd or /dev/null missing)."
+fi
+
+# Remove any pre-existing live-ISO initramfs images so we guarantee Boot 2 only uses a
+# freshly generated initramfs containing winlux-loop.
+rm -f /mnt/target/boot/initramfs-*.img /mnt/target/boot/initrd.img* 2>/dev/null || true
 
 # Install winlux-loop hook matching the target distro's initramfs generator and rebuild initramfs
 if [ -x /mnt/target/usr/bin/mkinitcpio ] || [ -x /mnt/target/sbin/mkinitcpio ]; then
@@ -336,14 +437,43 @@ if [ -x /mnt/target/usr/bin/mkinitcpio ] || [ -x /mnt/target/sbin/mkinitcpio ]; 
   mkdir -p /mnt/target/etc/initcpio/install /mnt/target/etc/initcpio/hooks /mnt/target/etc/mkinitcpio.conf.d
   cp -f /opt/winlux/hooks/arch/winlux-loop.install /mnt/target/etc/initcpio/install/winlux-loop
   cp -f /opt/winlux/hooks/arch/winlux-loop.hook    /mnt/target/etc/initcpio/hooks/winlux-loop
-  printf 'HOOKS=(base udev autodetect microcode modconf block winlux-loop filesystems fsck)\n' \
-    > /mnt/target/etc/mkinitcpio.conf.d/99-winlux.conf
+  chmod 644 /mnt/target/etc/initcpio/install/winlux-loop /mnt/target/etc/initcpio/hooks/winlux-loop
+
+  # Build HOOKS dynamically from hooks present in target (intentionally NO autodetect so
+  # Alpine's running converter kernel never strips target hardware/storage modules!).
+  HOOK_LIST="base udev"
+  for opt_hook in microcode modconf keyboard keymap block; do
+    if [ -f "/mnt/target/usr/lib/initcpio/install/${opt_hook}" ] || [ -f "/mnt/target/etc/initcpio/install/${opt_hook}" ]; then
+      HOOK_LIST="${HOOK_LIST} ${opt_hook}"
+    fi
+  done
+  HOOK_LIST="${HOOK_LIST} winlux-loop filesystems"
+  if [ -f "/mnt/target/usr/lib/initcpio/install/fsck" ] || [ -f "/mnt/target/etc/initcpio/install/fsck" ]; then
+    HOOK_LIST="${HOOK_LIST} fsck"
+  fi
+  printf 'HOOKS=(%s)\n' "$HOOK_LIST" > /mnt/target/etc/mkinitcpio.conf.d/99-winlux.conf
+  log "  mkinitcpio HOOKS=(${HOOK_LIST})"
+
+  # Ensure any preset-referenced /boot/vmlinuz-* path exists before running mkinitcpio -P
+  for pfile in /mnt/target/etc/mkinitcpio.d/*.preset; do
+    [ -f "$pfile" ] || continue
+    P_KVER="$(awk -F= '/^ALL_kver=/{gsub(/["'\'']/, "", $2); print $2; exit}' "$pfile" 2>/dev/null || true)"
+    if [ -n "$P_KVER" ] && [ ! -e "/mnt/target${P_KVER}" ]; then
+      SRC_K="$(find /mnt/target/boot -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | head -n1 || true)"
+      if [ -n "$SRC_K" ]; then
+        cp -f "$SRC_K" "/mnt/target${P_KVER}" 2>/dev/null || true
+      fi
+    fi
+  done
+
   chroot /mnt/target /bin/sh -c '
     if ls /etc/mkinitcpio.d/*.preset >/dev/null 2>&1; then
       mkinitcpio -P || true
     fi
   ' >> "$LOG_FILE" 2>&1 || true
-  if [ -z "$(find /mnt/target/boot -maxdepth 1 -name 'initramfs-*.img' ! -name '*-fallback.img' 2>/dev/null)" ] && [ -n "$KVER" ]; then
+
+  BUILT_INITRD="$(find /mnt/target/boot -maxdepth 1 -type f -size +1M -name 'initramfs-*.img' ! -name '*-fallback.img' 2>/dev/null | head -n1 || true)"
+  if [ -z "$BUILT_INITRD" ] && [ -n "$KVER" ]; then
     log "  Generating explicit mkinitcpio image for ${KVER}..."
     chroot /mnt/target mkinitcpio -k "$KVER" -g "/boot/initramfs-${KVER}.img" >> "$LOG_FILE" 2>&1 \
       || fail_and_halt "mkinitcpio failed for kernel ${KVER}."
@@ -352,27 +482,35 @@ elif [ -x /mnt/target/usr/sbin/update-initramfs ] || [ -x /mnt/target/sbin/updat
   log "  Injecting winlux-loop hook for initramfs-tools (Ubuntu/Debian/Mint)..."
   mkdir -p /mnt/target/etc/initramfs-tools/hooks \
            /mnt/target/etc/initramfs-tools/scripts/local-top \
-           /mnt/target/etc/initramfs-tools/scripts/local-bottom
+           /mnt/target/etc/initramfs-tools/scripts/local-bottom \
+           /mnt/target/etc/initramfs-tools/conf.d
   cp -f /opt/winlux/hooks/debian/winlux-loop-initramfs.hook /mnt/target/etc/initramfs-tools/hooks/winlux-loop
   cp -f /opt/winlux/hooks/debian/winlux-loop-localtop.sh    /mnt/target/etc/initramfs-tools/scripts/local-top/winlux-loop
   cp -f /opt/winlux/hooks/debian/winlux-host-move.sh        /mnt/target/etc/initramfs-tools/scripts/local-bottom/winlux-host-move
   chmod 755 /mnt/target/etc/initramfs-tools/hooks/winlux-loop \
             /mnt/target/etc/initramfs-tools/scripts/local-top/winlux-loop \
             /mnt/target/etc/initramfs-tools/scripts/local-bottom/winlux-host-move
-  for m in ntfs3 exfat vfat loop; do
+  # Force MODULES=most so initramfs-tools never strips hardware drivers based on Alpine's running kernel
+  printf 'MODULES=most\n' > /mnt/target/etc/initramfs-tools/conf.d/99-winlux.conf
+  for m in ntfs3 fuse exfat vfat loop; do
     grep -qx "$m" /mnt/target/etc/initramfs-tools/modules 2>/dev/null || echo "$m" >> /mnt/target/etc/initramfs-tools/modules
   done
   chroot /mnt/target /bin/sh -c 'update-initramfs -c -k all || update-initramfs -u -k all' >> "$LOG_FILE" 2>&1 \
     || fail_and_halt "update-initramfs failed."
 elif [ -x /mnt/target/usr/bin/dracut ] || [ -x /mnt/target/sbin/dracut ]; then
   log "  Injecting winlux-loop module for dracut (Fedora/Nobara)..."
-  mkdir -p /mnt/target/usr/lib/dracut/modules.d/95winlux-loop
+  mkdir -p /mnt/target/usr/lib/dracut/modules.d/95winlux-loop /mnt/target/etc/dracut.conf.d
   cp -f /opt/winlux/hooks/fedora/module-setup.sh      /mnt/target/usr/lib/dracut/modules.d/95winlux-loop/module-setup.sh
   cp -f /opt/winlux/hooks/fedora/winlux-loop-mount.sh /mnt/target/usr/lib/dracut/modules.d/95winlux-loop/winlux-loop-mount.sh
   cp -f /opt/winlux/hooks/fedora/winlux-host-move.sh  /mnt/target/usr/lib/dracut/modules.d/95winlux-loop/winlux-host-move.sh
   chmod 755 /mnt/target/usr/lib/dracut/modules.d/95winlux-loop/*.sh
+  cat > /mnt/target/etc/dracut.conf.d/99-winlux.conf <<'DRACUT_EOF'
+add_dracutmodules+=" winlux-loop "
+add_drivers+=" ntfs3 fuse exfat vfat nls_utf8 loop ext4 btrfs nvme ahci vmd usb_storage uas sdhci_pci mmc_block virtio_blk virtio_pci virtio_scsi "
+DRACUT_EOF
   [ -n "$KVER" ] || fail_and_halt "dracut requires a kernel version in /lib/modules."
-  chroot /mnt/target dracut --force --add winlux-loop "/boot/initramfs-${KVER}.img" "$KVER" >> "$LOG_FILE" 2>&1 \
+  # Always use --no-hostonly so dracut never strips hardware drivers based on Alpine's running kernel!
+  chroot /mnt/target dracut --force --no-hostonly --add winlux-loop "/boot/initramfs-${KVER}.img" "$KVER" >> "$LOG_FILE" 2>&1 \
     || fail_and_halt "dracut failed for kernel ${KVER}."
 else
   fail_and_halt "Target OS has none of mkinitcpio, update-initramfs, or dracut."
@@ -385,6 +523,11 @@ USER_NAME="$1"
 USER_PASS="$2"
 AUTO_LOGIN="$3"
 [ -n "$USER_PASS" ] || USER_PASS="winlux"
+
+# Remove leftover live-CD dummy user if it isn't the chosen username
+if [ "$USER_NAME" != "liveuser" ] && id liveuser >/dev/null 2>&1; then
+  userdel -r liveuser 2>/dev/null || true
+fi
 
 GROUPS=""
 for g in wheel sudo video audio input network lp plugdev storage render; do
@@ -413,6 +556,8 @@ if command -v systemctl >/dev/null 2>&1; then
   for svc in NetworkManager.service bluetooth.service sddm.service gdm.service gdm3.service lightdm.service; do
     systemctl enable "$svc" 2>/dev/null || true
   done
+  # Prevent periodic fstrim from sending unsupported DISCARD/WRITE_ZEROES to NTFS loop files
+  systemctl mask fstrim.timer 2>/dev/null || true
 fi
 
 if [ "$AUTO_LOGIN" = "true" ]; then
@@ -449,6 +594,9 @@ if [ "$AUTO_LOGIN" = "true" ]; then
   fi
 fi
 CHROOT_EOF
+
+chroot /mnt/target id "$USERNAME" >/dev/null 2>&1 \
+  || fail_and_halt "Failed to create Linux user '${USERNAME}' inside converted OS."
 
 # Stage optional post-install script if configured in convert.json
 PI_REL="$(jq -r '.post_install.relative_path // empty' "$CONVERT_JSON")"
@@ -487,9 +635,13 @@ fi
 jq 'if .linux then del(.linux.password) else . end' "$CONVERT_JSON" > "${CONVERT_JSON}.tmp" 2>/dev/null \
   && mv -f "${CONVERT_JSON}.tmp" "$CONVERT_JSON" || true
 
-# Detect final kernel and initramfs inside /mnt/target/boot
-FINAL_KERNEL="$(find /mnt/target/boot -maxdepth 1 \( -type f -o -type l \) -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
-FINAL_INITRD="$(find /mnt/target/boot -maxdepth 1 \( -type f -o -type l \) \( -name 'initramfs-*.img' -o -name 'initrd.img*' \) ! -name '*-fallback.img' 2>/dev/null | sort -V | tail -n1 || true)"
+# Clean temporary build artifacts from target /tmp & /var/tmp
+rm -rf /mnt/target/tmp/mkinitcpio.* /mnt/target/var/tmp/dracut.* 2>/dev/null || true
+
+# Detect final kernel and initramfs inside /mnt/target/boot (prefer concrete files over symlinks)
+FINAL_KERNEL="$(find /mnt/target/boot -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
+[ -z "$FINAL_KERNEL" ] && FINAL_KERNEL="$(find /mnt/target/boot -maxdepth 1 -type l -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
+FINAL_INITRD="$(find /mnt/target/boot -maxdepth 1 -type f \( -name 'initramfs-*.img' -o -name 'initrd.img*' \) ! -name '*-fallback.img' 2>/dev/null | sort -V | tail -n1 || true)"
 [ -z "$FINAL_INITRD" ] && FINAL_INITRD="$(find /mnt/target/boot -maxdepth 1 \( -type f -o -type l \) \( -name 'initramfs*' -o -name 'initrd*' \) 2>/dev/null | sort -V | tail -n1 || true)"
 
 [ -n "$FINAL_KERNEL" ] || fail_and_halt "No kernel (/boot/vmlinuz*) found in converted OS."
@@ -499,22 +651,16 @@ KERNEL_BOOT="/boot/$(basename "$FINAL_KERNEL")"
 INITRD_BOOT="/boot/$(basename "$FINAL_INITRD")"
 log "  Final boot files: kernel=${KERNEL_BOOT}, initrd=${INITRD_BOOT}"
 
-# Unmount target chroot cleanly
-umount -l /mnt/target/run 2>/dev/null || true
-umount -l /mnt/target/sys 2>/dev/null || true
-umount -l /mnt/target/proc 2>/dev/null || true
-umount -l /mnt/target/dev/pts 2>/dev/null || true
-umount -l /mnt/target/dev 2>/dev/null || true
-sync
-umount /mnt/target || umount -l /mnt/target || true
-losetup -d "$LOOP_DEV" 2>/dev/null || true
-umount /mnt/iso 2>/dev/null || true
+# Unmount target chroot & loop image cleanly before updating ESP
+_cleanup_mounts
 
 log "[6/7] Updating UEFI GRUB configuration (Stage 1 -> Stage 2 persistent boot)..."
 SELINUX_OPT=""
 [ "$USE_SELINUX_ZERO" = "1" ] && SELINUX_OPT=" selinux=0"
 EXTRA_CMDLINE=""
 [ "$TEST_POWEROFF" = "1" ] && EXTRA_CMDLINE=" console=ttyS0"
+ROOTFLAGS_OPT="rootflags=noatime,nodiscard"
+[ "$ROOT_FS" = "btrfs" ] && ROOTFLAGS_OPT="rootflags=noatime,nodiscard,compress=zstd:1"
 LOOP_ARG="$(printf '%s' "$LOOP_REL" | sed 's/ /%20/g')"
 
 STAGE2_CFG="$(cat <<GRUB_EOF
@@ -536,7 +682,7 @@ menuentry "WinLux - ${DISTRO_NAME} (Persistent)" {
   if [ -z "\$host" ]; then search --no-floppy --file --set=host "${LOOP_REL}"; fi
   loopback loop0 "(\$host)${LOOP_REL}"
   set root=(loop0)
-  linux ${KERNEL_BOOT} root=UUID=${ROOT_UUID} winlux_host_uuid=${HOST_UUID} winlux_loop=${LOOP_ARG} winlux_root_fs=${ROOT_FS}${SELINUX_OPT}${EXTRA_CMDLINE} rw quiet
+  linux ${KERNEL_BOOT} root=UUID=${ROOT_UUID} ${ROOTFLAGS_OPT} winlux_host_uuid=${HOST_UUID} winlux_loop=${LOOP_ARG} winlux_root_fs=${ROOT_FS}${SELINUX_OPT}${EXTRA_CMDLINE} rw quiet
   initrd ${INITRD_BOOT}
 }
 
@@ -547,25 +693,34 @@ menuentry "Return to Windows Boot Manager" {
 GRUB_EOF
 )"
 
+# Search first for the exact ESP containing /EFI/${EFI_DIR}/grub.cfg (avoids accidentally hitting a USB drive)
 ESP_FOUND="0"
-for part in $(blkid -t TYPE=vfat -o device 2>/dev/null); do
-  if mount -t vfat -o rw "$part" /mnt/esp 2>/dev/null; then
-    if [ -f "/mnt/esp/EFI/${EFI_DIR}/grub.cfg" ] || [ -f "/mnt/esp/EFI/BOOT/grub.cfg" ]; then
-      if [ -f "/mnt/esp/EFI/${EFI_DIR}/grub.cfg" ]; then
+for pass in exact fallback; do
+  [ "$ESP_FOUND" = "1" ] && break
+  for part in $(blkid -t TYPE=vfat -o device 2>/dev/null); do
+    if mount -t vfat -o rw "$part" /mnt/esp 2>/dev/null; then
+      if [ "$pass" = "exact" ] && [ -f "/mnt/esp/EFI/${EFI_DIR}/grub.cfg" ]; then
         printf '%s\n' "$STAGE2_CFG" > "/mnt/esp/EFI/${EFI_DIR}/grub.cfg"
         log "  Updated /EFI/${EFI_DIR}/grub.cfg on ${part}"
-      fi
-      if [ -f "/mnt/esp/EFI/BOOT/grub.cfg" ]; then
+        if [ -f "/mnt/esp/EFI/BOOT/grub.cfg" ]; then
+          printf '%s\n' "$STAGE2_CFG" > "/mnt/esp/EFI/BOOT/grub.cfg"
+          log "  Updated /EFI/BOOT/grub.cfg on ${part}"
+        fi
+        ESP_FOUND="1"
+        sync
+        umount /mnt/esp 2>/dev/null || true
+        break
+      elif [ "$pass" = "fallback" ] && [ -f "/mnt/esp/EFI/BOOT/grub.cfg" ]; then
         printf '%s\n' "$STAGE2_CFG" > "/mnt/esp/EFI/BOOT/grub.cfg"
         log "  Updated /EFI/BOOT/grub.cfg on ${part}"
+        ESP_FOUND="1"
+        sync
+        umount /mnt/esp 2>/dev/null || true
+        break
       fi
-      ESP_FOUND="1"
-      sync
       umount /mnt/esp 2>/dev/null || true
-      break
     fi
-    umount /mnt/esp 2>/dev/null || true
-  fi
+  done
 done
 [ "$ESP_FOUND" = "1" ] || fail_and_halt "Could not locate ESP containing /EFI/${EFI_DIR}/grub.cfg."
 

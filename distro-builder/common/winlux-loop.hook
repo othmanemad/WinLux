@@ -3,7 +3,13 @@
 _winlux_mount_host() {
     local dev="$1" mnt="$2"
     mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
+    mount -t ntfs3 -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
     mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
+    mount -t ntfs3 -o rw,force,noatime "$dev" "$mnt" 2>/dev/null && return 0
+    if command -v ntfs-3g >/dev/null 2>&1; then
+        modprobe fuse 2>/dev/null || true
+        ntfs-3g -o rw,big_writes "$dev" "$mnt" 2>/dev/null && return 0
+    fi
     mount -t exfat -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
     mount -t vfat  -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
     mount -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
@@ -15,6 +21,11 @@ run_hook() {
     [ -z "${winlux_host_uuid:-}" ] && return 0
 
     winlux_loop="$(printf '%s' "${winlux_loop}" | sed 's/%20/ /g')"
+
+    local mod
+    for mod in ntfs3 nls_utf8 fuse exfat vfat loop nvme ahci vmd usb_storage uas virtio_pci virtio_blk virtio_scsi; do
+        modprobe "$mod" 2>/dev/null || true
+    done
 
     local host_mnt="/winlux_host"
     local root_fs="${winlux_root_fs:-ext4}"
@@ -94,5 +105,5 @@ run_hook() {
 run_latehook() {
     [ -d /winlux_host ] && mountpoint -q /winlux_host || return 0
     mkdir -p /new_root/mnt/host
-    mount --move /winlux_host /new_root/mnt/host
+    mount --move /winlux_host /new_root/mnt/host 2>/dev/null || true
 }

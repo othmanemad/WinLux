@@ -47,10 +47,10 @@ pub fn converter_cache_dir() -> PathBuf {
     #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         if !local.trim().is_empty() {
-            return PathBuf::from(local).join("WinLux").join("converter-v2");
+            return PathBuf::from(local).join("WinLux").join("converter-v3");
         }
     }
-    std::env::temp_dir().join("winlux-converter-v2")
+    std::env::temp_dir().join("winlux-converter-v3")
 }
 
 pub fn is_converter_cached() -> bool {

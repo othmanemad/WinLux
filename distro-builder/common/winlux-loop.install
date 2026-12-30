@@ -1,20 +1,15 @@
 #!/bin/bash
 
 build() {
-    add_module "loop"
-    add_module "ntfs3"
-    add_module "exfat"
-    add_module "vfat"
-    add_module "nls_utf8"
-    add_module "ext4"
-    add_module "btrfs"
-    add_module "nvme"
-    add_module "ahci"
-    add_module "vmd"
-    add_module "usb_storage"
-    add_module "uas"
-    add_module "sdhci_pci"
-    add_module "mmc_block"
+    for mod in \
+        loop ntfs3 fuse exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 \
+        ext4 btrfs \
+        nvme nvme_core ahci sd_mod vmd \
+        xhci_hcd xhci_pci ehci_pci usb_storage uas \
+        sdhci_pci mmc_block \
+        virtio_pci virtio_blk virtio_scsi vmw_pvscsi hv_storvsc; do
+        add_module "${mod}?"
+    done
 
     add_binary "losetup"
     add_binary "blkid"
@@ -23,6 +18,10 @@ build() {
     add_binary "mountpoint"
     add_binary "tr"
     add_binary "sed"
+    add_binary "grep"
+    if command -v ntfs-3g >/dev/null 2>&1; then
+        add_binary "ntfs-3g"
+    fi
 
     add_runscript
 }

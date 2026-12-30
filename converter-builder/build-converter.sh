@@ -30,7 +30,6 @@ trap cleanup EXIT
 
 ALPINE_VER="3.21"
 ALPINE_MINI_URL="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VER}/releases/x86_64/alpine-minirootfs-${ALPINE_VER}.3-x86_64.tar.gz"
-# Auto-resolve latest patch release if .3 moved
 MINI_TARBALL="$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VER}/releases/x86_64/latest-releases.yaml" \
   | awk '/file: alpine-minirootfs-.*-x86_64\.tar\.gz/ {print $2; exit}')"
 if [[ -n "$MINI_TARBALL" ]]; then
@@ -55,6 +54,7 @@ chroot "$WORK/root" /bin/sh -euo pipefail -c '
     util-linux blkid lsblk \
     e2fsprogs e2fsprogs-extra \
     btrfs-progs \
+    ntfs-3g \
     squashfs-tools \
     rsync \
     dosfstools \
@@ -70,7 +70,7 @@ umount -l "$WORK/root/sys" "$WORK/root/proc" "$WORK/root/dev" || true
 # Copy kernel out before pruning rootfs for initramfs
 cp -f "$WORK/root/boot/vmlinuz-lts" "$OUT_DIR/vmlinuz-converter"
 
-# Embed WinLux loop hooks inside /opt/winlux/hooks
+# Embed WinLux loop hooks inside /opt/winlux/hooks (strictly LF-normalized)
 mkdir -p "$WORK/root/opt/winlux/hooks/arch" \
          "$WORK/root/opt/winlux/hooks/debian" \
          "$WORK/root/opt/winlux/hooks/fedora"
@@ -82,9 +82,11 @@ cp -f "$REPO_ROOT/distro-builder/debian-ubuntu/winlux-host-move.sh"        "$WOR
 cp -f "$REPO_ROOT/distro-builder/fedora-nobara/95winlux-loop/module-setup.sh"      "$WORK/root/opt/winlux/hooks/fedora/"
 cp -f "$REPO_ROOT/distro-builder/fedora-nobara/95winlux-loop/winlux-loop-mount.sh" "$WORK/root/opt/winlux/hooks/fedora/"
 cp -f "$REPO_ROOT/distro-builder/fedora-nobara/95winlux-loop/winlux-host-move.sh"  "$WORK/root/opt/winlux/hooks/fedora/"
+find "$WORK/root/opt/winlux/hooks" -type f -exec sed -i 's/\r$//' {} +
 
-# Install /init converter entrypoint
+# Install /init converter entrypoint (strictly LF-normalized)
 install -Dm755 "$SCRIPT_DIR/winlux-convert.sh" "$WORK/root/init"
+sed -i 's/\r$//' "$WORK/root/init"
 
 # Prune unneeded directories and heavy non-storage kernel drivers (sound, gpu, net, wireless, bluetooth, media)
 rm -rf "$WORK/root/boot" \

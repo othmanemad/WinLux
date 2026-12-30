@@ -15,31 +15,72 @@ permissions:
   contents: write
 
 jobs:
-  build-and-test:
+  build-converter:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build & QEMU UEFI test dependencies
+      - name: Install converter build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             curl cpio zstd kmod \
-            grub-efi-amd64-bin grub-common \
-            debootstrap squashfs-tools xorriso parted dosfstools ntfs-3g \
-            qemu-system-x86 ovmf
+            grub-efi-amd64-bin grub-common
 
       - name: Build winlux-converter (vmlinuz + initramfs + GRUB EFI)
         run: |
           chmod +x converter-builder/*.sh distro-builder/common/*.sh distro-builder/debian-ubuntu/* distro-builder/fedora-nobara/95winlux-loop/*
           sudo ./converter-builder/build-converter.sh "$PWD/out-converter"
+          sudo chown -R "$USER:$USER" "$PWD/out-converter"
 
-      - name: End-to-End QEMU UEFI Conversion & Persistent Boot Test
+      - name: Upload converter artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: winlux-converter
+          path: out-converter/
+          retention-days: 3
+
+  test-qemu:
+    needs: build-converter
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [arch, ubuntu, fedora]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download converter artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: winlux-converter
+          path: out-converter/
+
+      - name: Install QEMU UEFI test dependencies
         run: |
-          sudo ./converter-builder/test-converter-qemu.sh "$PWD/out-converter"
+          sudo apt-get update
+          sudo apt-get install -y \
+            debootstrap squashfs-tools xorriso parted dosfstools ntfs-3g rsync \
+            qemu-system-x86 ovmf
 
-      - name: Publish converter-latest GitHub Release
+      - name: End-to-End 2-Boot QEMU UEFI Test (${{ matrix.distro }})
+        run: |
+          chmod +x converter-builder/test-converter-qemu.sh
+          sudo ./converter-builder/test-converter-qemu.sh "$PWD/out-converter" "${{ matrix.distro }}"
+
+  publish-converter:
+    needs: [build-converter, test-qemu]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download converter artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: winlux-converter
+          path: out-converter/
+
+      - name: Publish converter-latest GitHub Release (only after ALL 3 distro families pass)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -50,7 +91,11 @@ jobs:
 
           100% distro-neutral Alpine Linux converter boot image (\`vmlinuz-converter\` + \`initramfs-converter.img\` + \`winlux-grubx64.efi\`) used by WinLux to convert any user-supplied official Linux \`.iso\` locally into a persistent \`ext4\`/\`btrfs\` loop installation.
 
-          - **Verified end-to-end** in automated 2-boot QEMU OVMF UEFI CI (NTFS mount → ISO squashfs unpack → chroot \`winlux-loop\` initramfs rebuild → user creation & password scrubbing → Stage-2 persistent loop boot & file persistence check).
+          - **Verified end-to-end across all 3 Linux initramfs families** in automated 2-boot QEMU OVMF UEFI CI:
+            - **Arch / CachyOS** (\`airootfs.sfs\` + \`mkinitcpio\`, space in Windows folder path, liveuser/archiso cleanup)
+            - **Ubuntu / Debian / Mint** (\`casper/filesystem.squashfs\` + \`initramfs-tools\`, space in Windows folder path)
+            - **Fedora / Nobara** (\`LiveOS/squashfs.img\` → \`LiveOS/rootfs.img\` + \`dracut --no-hostonly\` + \`SELINUX=disabled\`)
+          - Zero \`WRITE_ZEROES\` errors on NTFS-backed loop images (\`-E nodiscard,lazy_itable_init=0,lazy_journal_init=0\` + \`nodiscard\` fstab/rootflags).
           - Built from \`${GITHUB_SHA}\` on $(date -u +%Y-%m-%dT%H:%M:%SZ).
           - Contains **zero** third-party desktop distro images.
           EOF

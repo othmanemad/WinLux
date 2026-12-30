@@ -7,11 +7,11 @@ esac
 
 . /usr/share/initramfs-tools/hook-functions
 
-manual_add_modules ntfs3 fuse exfat vfat nls_utf8 loop ext4 btrfs nvme ahci vmd usb_storage uas sdhci_pci mmc_block virtio_blk virtio_pci virtio_scsi
-copy_exec /sbin/blkid /sbin
-copy_exec /sbin/losetup /sbin
-copy_exec /bin/mount /bin
-copy_exec /bin/umount /bin
+manual_add_modules ntfs3 fuse exfat vfat nls_utf8 nls_cp437 nls_iso8859_1 loop ext4 btrfs nvme ahci vmd xhci_pci ehci_pci usb_storage uas sdhci_pci mmc_block virtio_blk virtio_pci virtio_scsi vmw_pvscsi hv_storvsc
+copy_exec /sbin/blkid /sbin 2>/dev/null || copy_exec /usr/sbin/blkid /sbin 2>/dev/null || true
+copy_exec /sbin/losetup /sbin 2>/dev/null || copy_exec /usr/sbin/losetup /sbin 2>/dev/null || true
+copy_exec /bin/mount /bin 2>/dev/null || copy_exec /usr/bin/mount /bin 2>/dev/null || true
+copy_exec /bin/umount /bin 2>/dev/null || copy_exec /usr/bin/umount /bin 2>/dev/null || true
 copy_exec /usr/bin/tr /bin 2>/dev/null || copy_exec /bin/tr /bin 2>/dev/null || true
-copy_exec /bin/sed /bin 2>/dev/null || true
+copy_exec /bin/sed /bin 2>/dev/null || copy_exec /usr/bin/sed /bin 2>/dev/null || true
 copy_exec /usr/bin/ntfs-3g /bin 2>/dev/null || copy_exec /bin/ntfs-3g /bin 2>/dev/null || true

@@ -12,14 +12,20 @@ _winlux_mount_host() {
     _dev="$1"
     _mnt="$2"
     mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+    mount -t ntfs3 -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
     mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+    mount -t ntfs3 -o rw,force,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
+    if command -v ntfs-3g >/dev/null 2>&1; then
+        modprobe fuse 2>/dev/null || true
+        ntfs-3g -o rw,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0
+    fi
     mount -t exfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
     mount -t vfat  -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
     mount -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
     return 1
 }
 
-for mod in ntfs3 exfat vfat loop nvme ahci vmd usb_storage uas; do
+for mod in ntfs3 nls_utf8 fuse exfat vfat loop nvme ahci vmd usb_storage uas virtio_pci virtio_blk virtio_scsi; do
     modprobe "$mod" 2>/dev/null || true
 done
 
@@ -71,4 +77,7 @@ if [ -n "$LOOP_UUID" ]; then
 fi
 
 : > /tmp/winlux-loop-attached
-udevadm settle --timeout=5 2>/dev/null || true
+# Trigger udev on the new loop device so systemd-based dracut activates dev-disk-by\x2duuid-*.device immediately
+udevadm trigger --action=add "$LOOP_DEV" 2>/dev/null || true
+udevadm trigger --action=change "$LOOP_DEV" 2>/dev/null || true
+udevadm settle --timeout=10 2>/dev/null || true
