@@ -191,7 +191,7 @@ pub fn start_official_bundle_download(
         {
             let _ = (&distro_id, &dest_dir, &cancel);
             let _ = tx.send(BundleDlEvent::Failed(
-                "Official bundle download is available on Windows live builds.".to_string(),
+                "Prebuilt unofficial bundle download is available on Windows live builds.".to_string(),
             ));
         }
     });
@@ -841,7 +841,7 @@ fn fetch_sums_and_urls(
     )) {
         Ok(s) => s,
         Err(_) => anyhow::bail!(
-            "Official bundle for {distro_id} ({tag}) is not published yet. Trigger 'Build Persistent Bundles' on GitHub Actions or use an ISO / local bundle."
+            "Prebuilt unofficial bundle for {distro_id} ({tag}) is not published yet. Trigger 'Build Persistent Bundles' on GitHub Actions or use an ISO / local bundle."
         ),
     };
 
@@ -877,7 +877,7 @@ fn download_bundle_windows(
 
     let started = Instant::now();
     let tag = official_bundle_tag(distro_id).ok_or_else(|| {
-        anyhow::anyhow!("No official persistent bundle is configured for '{distro_id}'.")
+        anyhow::anyhow!("No prebuilt unofficial persistent bundle is configured for '{distro_id}'.")
     })?;
 
     let _ = tx.send(BundleDlEvent::Progress(BundleDlStats {
@@ -890,7 +890,7 @@ fn download_bundle_windows(
         current_file: tag.to_string(),
         parts_done: 0,
         parts_total: 0,
-        detail: format!("Connecting to official {tag} release..."),
+        detail: format!("Connecting to unofficial {tag} release..."),
     }));
 
     if cancel.load(Ordering::Relaxed) {

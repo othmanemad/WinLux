@@ -6,7 +6,7 @@ A **Persistent Bundle (`.img.zst`)** saves all of your files, folders, apps, dri
 
 ## Already Prebuilt Inside WinLux
 
-WinLux already provides one-click, SHA-256-verified official persistent bundles for:
+WinLux already provides one-click, SHA-256-verified unofficial community-built persistent bundles for:
 
 - **CachyOS** (`bundle-cachyos`)
 - **Ubuntu 24.04 LTS** (`bundle-ubuntu`)

@@ -169,7 +169,7 @@ impl WinLuxApp {
             state.target_drive = vol.letter.clone();
             state.host_uuid = vol.uuid.clone();
         }
-        // Default source is Official Persistent Bundle — user must pick folder & download (no auto-populate).
+        // Default source is Unofficial Persistent Bundle — user must pick folder & download (no auto-populate).
         state.source_kind = InstallSourceKind::Bundle;
         state.install_folder.clear();
 
@@ -479,7 +479,7 @@ impl WinLuxApp {
         self.bundle_downloading = true;
         self.bundle_dl_progress = 0.01;
         self.bundle_dl_summary = None;
-        self.bundle_dl_label = format!("Connecting to official {distro_id} bundle...");
+        self.bundle_dl_label = format!("Connecting to unofficial {distro_id} bundle...");
         self.bundle_dl_stats = Some(BundleDlStats {
             stage: BundleDlStage::Connecting,
             overall_frac: 0.01,
@@ -1631,7 +1631,7 @@ impl WinLuxApp {
             COL_PRIMARY,
             COL_PRIMARY_BG,
             "Want a permanent Linux installation?",
-            "Choose Official Persistent Bundle (or Local Bundle) so all your files, folders, apps, and settings in each session are saved for your next login. Standard .iso images boot a temporary live session.",
+            "Choose Unofficial Persistent Bundle (or Local Bundle) so all your files, folders, apps, and settings in each session are saved for your next login. Standard .iso images boot a temporary live session.",
         );
         ui.add_space(10.0);
 
@@ -1792,7 +1792,7 @@ impl WinLuxApp {
                 if cols[0]
                     .add(
                         egui::Button::new(
-                            RichText::new("Official Persistent Bundle")
+                            RichText::new("Unofficial Persistent Bundle")
                                 .size(12.0)
                                 .strong()
                                 .color(if official_active {
@@ -1898,7 +1898,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(format!(
-                                        "Auto-selected official 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots.",
+                                        "Auto-selected unofficial community-built 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots.",
                                         self.state.distro_name
                                     ))
                                     .size(11.5)
@@ -2120,10 +2120,10 @@ impl WinLuxApp {
                             COL_PRIMARY,
                             COL_PRIMARY_BG,
                             &format!(
-                                "No official prebuilt bundle configured for {} yet.",
+                                "No prebuilt unofficial bundle configured for {} yet.",
                                 self.state.distro_name
                             ),
-                            "Official 1-click persistent bundles currently support CachyOS, Ubuntu, Fedora, Nobara, and Bazzite. Use ISO Image (.iso) or Local Bundle (.img.zst) for this distro.",
+                            "Prebuilt unofficial 1-click persistent bundles currently support CachyOS, Ubuntu, Fedora, Nobara, and Bazzite. Use ISO Image (.iso) or Local Bundle (.img.zst) for this distro.",
                         );
                     }
                 }
