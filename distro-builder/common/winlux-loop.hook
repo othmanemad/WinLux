@@ -2,10 +2,9 @@
 
 _winlux_mount_host() {
     local dev="$1" mnt="$2"
+    # Never force-mount dirty NTFS or delete hiberfil.sys — protect Windows data & hibernation state.
     mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
     mount -t ntfs3 -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
-    mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
-    mount -t ntfs3 -o rw,force,noatime "$dev" "$mnt" 2>/dev/null && return 0
     if command -v ntfs-3g >/dev/null 2>&1; then
         modprobe fuse 2>/dev/null || true
         ntfs-3g -o rw,big_writes "$dev" "$mnt" 2>/dev/null && return 0
@@ -79,7 +78,7 @@ run_hook() {
 
     if ! mountpoint -q "$host_mnt"; then
         if ! _winlux_mount_host "$host_dev" "$host_mnt"; then
-            err "WinLux: failed to mount ${host_dev} at ${host_mnt}"
+            err "WinLux: refusing to force-mount ${host_dev} (dirty or hibernated NTFS). Boot Windows, disable Fast Startup (powercfg /h off), and run 'chkdsk <drive>: /f'."
             return 1
         fi
     fi

@@ -12,6 +12,7 @@ pub struct VolumeInfo {
     pub uuid: Option<String>,
     pub is_system: bool,
     pub is_removable: bool,
+    pub health_warning: Option<String>,
 }
 
 impl VolumeInfo {
@@ -536,6 +537,7 @@ pub fn probe_system() -> SystemSnapshot {
                 uuid: Some("F0125001124FCAF4".to_string()),
                 is_system: true,
                 is_removable: false,
+                health_warning: None,
             },
             VolumeInfo {
                 letter: "D".to_string(),
@@ -546,6 +548,7 @@ pub fn probe_system() -> SystemSnapshot {
                 uuid: Some("A1B2C3D4E5F60708".to_string()),
                 is_system: false,
                 is_removable: false,
+                health_warning: None,
             },
             VolumeInfo {
                 letter: "E".to_string(),
@@ -556,6 +559,7 @@ pub fn probe_system() -> SystemSnapshot {
                 uuid: Some("11223344".to_string()),
                 is_system: false,
                 is_removable: true,
+                health_warning: None,
             },
         ];
         let disks = vec![
@@ -652,7 +656,7 @@ fn probe_windows_system() -> SystemSnapshot {
 
     let vols_json = run_ps(
         "Get-Volume | Where-Object { $_.DriveLetter -and ($_.DriveType -eq 'Fixed' -or $_.DriveType -eq 'Removable') -and $_.FileSystem } | \
-         Select-Object DriveLetter,FileSystemLabel,FileSystem,DriveType,Size,SizeRemaining | ConvertTo-Json -Compress",
+         Select-Object DriveLetter,FileSystemLabel,FileSystem,DriveType,Size,SizeRemaining,HealthStatus,OperationalStatus | ConvertTo-Json -Compress",
     );
     let mut volumes = Vec::new();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&vols_json) {
@@ -671,10 +675,38 @@ fn probe_windows_system() -> SystemSnapshot {
                 .is_some_and(|t| t.eq_ignore_ascii_case("Removable"));
             let total = item["Size"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
             let free = item["SizeRemaining"].as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
+            let health_status = item["HealthStatus"].as_str().unwrap_or("Healthy");
+            let op_status = item["OperationalStatus"].as_str().unwrap_or("OK");
+            let dirty_out = {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                std::process::Command::new("fsutil.exe")
+                    .args(["dirty", "query", &format!("{letter}:")])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+                    .unwrap_or_default()
+            };
+            let is_dirty = dirty_out.contains("is dirty");
+            let health_warning = if is_dirty
+                || !health_status.eq_ignore_ascii_case("Healthy")
+                || op_status.to_ascii_lowercase().contains("scan")
+                || op_status.to_ascii_lowercase().contains("repair")
+            {
+                Some(if is_dirty {
+                    format!("Dirty ({op_status})")
+                } else {
+                    format!("{health_status} ({op_status})")
+                })
+            } else {
+                None
+            };
             let uuid = query_volume_uuid(&letter, &fs_type);
             volumes.push(VolumeInfo {
                 is_system: letter == sys_drive,
                 is_removable,
+                health_warning,
                 label: item["FileSystemLabel"].as_str().unwrap_or("").to_string(),
                 fs_type,
                 total_gib: total,

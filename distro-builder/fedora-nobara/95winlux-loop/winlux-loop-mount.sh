@@ -11,10 +11,9 @@ LOOP_REL="$(getarg winlux_loop= | sed 's/%20/ /g')"
 _winlux_mount_host() {
     _dev="$1"
     _mnt="$2"
+    # Never force-mount dirty NTFS or delete hiberfil.sys — protect Windows data & hibernation state.
     mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
     mount -t ntfs3 -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
-    mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
-    mount -t ntfs3 -o rw,force,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
     if command -v ntfs-3g >/dev/null 2>&1; then
         modprobe fuse 2>/dev/null || true
         ntfs-3g -o rw,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0

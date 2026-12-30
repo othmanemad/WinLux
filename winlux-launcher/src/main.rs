@@ -1442,6 +1442,16 @@ impl WinLuxApp {
         let entry = self.selected_entry().clone();
         let bounds = self.current_storage_bounds(&entry);
         let space_ok = self.state.mode != InstallMode::LoopNtfs || !bounds.insufficient_space;
+        let drive_health_warn = if self.state.mode == InstallMode::LoopNtfs {
+            self.snapshot
+                .volumes
+                .iter()
+                .find(|v| v.letter == self.state.target_drive)
+                .and_then(|v| v.health_warning.clone())
+        } else {
+            None
+        };
+        let drive_clean_ok = drive_health_warn.is_none();
         let script_trimmed = self.state.post_install_script_path.trim().to_string();
         let script_exists = script_trimmed.is_empty() || PathBuf::from(&script_trimmed).is_file();
 
@@ -1582,6 +1592,7 @@ impl WinLuxApp {
                                         && source_ok
                                         && confirm_ok
                                         && space_ok
+                                        && drive_clean_ok
                                         && script_exists;
                                     let lbl = format!("Install {}", self.state.distro_name);
                                     let btn = egui::Button::new(
@@ -2440,6 +2451,22 @@ impl WinLuxApp {
                     .find(|v| v.letter == self.state.target_drive)
                 {
                     free_space_bar(ui, v);
+                    if let Some(warn) = v.health_warning.clone() {
+                        ui.add_space(6.0);
+                        alert_banner(
+                            ui,
+                            COL_DANGER,
+                            COL_DANGER_BG,
+                            &format!(
+                                "Drive {}:\\ is flagged unhealthy ({warn}) — repair before installing.",
+                                v.letter
+                            ),
+                            &format!(
+                                "WinLux never force-mounts dirty NTFS or deletes hiberfil.sys to protect Windows data. Open Admin PowerShell, run 'chkdsk {}: /f', then click Re-scan System.",
+                                v.letter
+                            ),
+                        );
+                    }
                 }
                 let bounds = self.current_storage_bounds(&entry);
                 let slider_enabled = self.state.source_kind == InstallSourceKind::IsoPersistent
@@ -3195,6 +3222,36 @@ impl WinLuxApp {
                         &format!(
                             "Storage fits safely on {}:\\ ({} GiB allocated; {} GiB max safe with 4 GiB headroom).",
                             self.state.target_drive, self.state.size_gib, bounds.safe_max_gib
+                        ),
+                    );
+                }
+                if let Some(warn) = self
+                    .snapshot
+                    .volumes
+                    .iter()
+                    .find(|v| v.letter == self.state.target_drive)
+                    .and_then(|v| v.health_warning.clone())
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        checklist_line(
+                            ui,
+                            COL_DANGER,
+                            &format!(
+                                "Target drive {}:\\ is flagged unhealthy ({warn}). Run 'chkdsk {}: /f' as Admin first — WinLux refuses to force-mount dirty NTFS.",
+                                self.state.target_drive, self.state.target_drive
+                            ),
+                        );
+                        if ui.add(ghost_button("Re-scan System")).clicked() {
+                            self.refresh_system();
+                        }
+                    });
+                } else {
+                    checklist_line(
+                        ui,
+                        COL_SUCCESS,
+                        &format!(
+                            "Target drive {}:\\ NTFS health is clean (never force-mounted).",
+                            self.state.target_drive
                         ),
                     );
                 }

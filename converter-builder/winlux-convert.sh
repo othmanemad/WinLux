@@ -89,19 +89,50 @@ fail_and_halt() {
 _mount_host() {
   _dev="$1"
   _mnt="$2"
+  # Never force-mount dirty NTFS or delete hiberfil.sys — protect Windows data & hibernation state.
   mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -t ntfs3 -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
-  mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
-  mount -t ntfs3 -o rw,force,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   if command -v ntfs-3g >/dev/null 2>&1; then
     modprobe fuse 2>/dev/null || true
     ntfs-3g -o rw,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0
-    ntfs-3g -o rw,remove_hiberfile,big_writes "$_dev" "$_mnt" 2>/dev/null && return 0
   fi
   mount -t exfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -t vfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   mount -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
   return 1
+}
+
+_run_unsquashfs() {
+  _sfs="$1"
+  _dst="$2"
+  _opt="${3:-0}"
+  _tmp_err="/tmp/winlux-unsquashfs.err"
+  : > "$_tmp_err"
+  if unsquashfs -f -d "$_dst" "$_sfs" 2> "$_tmp_err"; then
+    [ -s "$_tmp_err" ] && cat "$_tmp_err" >> "$LOG_FILE" 2>/dev/null || true
+    return 0
+  fi
+  cat "$_tmp_err" >&2
+  cat "$_tmp_err" >> "$LOG_FILE" 2>/dev/null || true
+  log "  Retrying unsquashfs single-threaded (-processors 1)..."
+  : > "$_tmp_err"
+  if unsquashfs -f -processors 1 -d "$_dst" "$_sfs" 2> "$_tmp_err"; then
+    [ -s "$_tmp_err" ] && cat "$_tmp_err" >> "$LOG_FILE" 2>/dev/null || true
+    return 0
+  fi
+  cat "$_tmp_err" >&2
+  cat "$_tmp_err" >> "$LOG_FILE" 2>/dev/null || true
+  if [ "$_opt" = "1" ]; then
+    return 0
+  fi
+  _avail_kb="$(df -k "$_dst" 2>/dev/null | awk 'NR==2{print $4}' || echo "")"
+  if grep -qiE 'No space left on device' "$_tmp_err" 2>/dev/null || { [ -n "$_avail_kb" ] && [ "$_avail_kb" -lt 262144 ]; }; then
+    fail_and_halt "Not enough space inside the target disk image while extracting ${_sfs}. Increase Storage Size in Step 2."
+  elif grep -qiE 'I/O error|Read failed|uncompress' "$_tmp_err" 2>/dev/null; then
+    fail_and_halt "I/O read error while reading ${_sfs}. Run 'chkdsk <drive>: /f' in Windows, check USB/SATA cable, and verify the .iso SHA-256 checksum."
+  else
+    fail_and_halt "unsquashfs failed for ${_sfs}. See error output above and convert.log."
+  fi
 }
 
 log "============================================================"
@@ -173,10 +204,10 @@ if [ -z "$HOST_DEV" ]; then
   done
 fi
 
-[ -n "$HOST_DEV" ] || fail_and_halt "Could not locate Windows partition containing ${CONVERT_REL}. If BitLocker is enabled or Fast Startup locked the drive, disable them in Windows first."
+[ -n "$HOST_DEV" ] || fail_and_halt "Could not cleanly mount any Windows partition containing ${CONVERT_REL}. WinLux never force-mounts dirty NTFS or deletes hiberfil.sys. Disable Fast Startup (powercfg /h off), fully shut down Windows, decrypt BitLocker if enabled, and run 'chkdsk <drive>: /f'."
 
 if ! grep -q " /mnt/host " /proc/mounts 2>/dev/null; then
-  _mount_host "$HOST_DEV" /mnt/host || fail_and_halt "Failed to mount host partition ${HOST_DEV}. Disable Windows Fast Startup (powercfg /h off) and run chkdsk on that drive."
+  _mount_host "$HOST_DEV" /mnt/host || fail_and_halt "Refusing to force-mount ${HOST_DEV} read-write (dirty or hibernated NTFS). Boot Windows, disable Fast Startup (powercfg /h off), and run 'chkdsk <drive>: /f'."
 fi
 
 CONVERT_JSON="/mnt/host${CONVERT_REL}"
@@ -302,17 +333,17 @@ fi
 # Case 2: Ubuntu 24.04+ layered casper squashfs (minimal -> minimal.standard -> minimal.standard.en)
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/casper/minimal.squashfs ]; then
   log "  Detected Ubuntu 24.04+ layered casper squashfs layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.squashfs || fail_and_halt "unsquashfs minimal.squashfs failed (check if allocated disk size is large enough)."
+  _run_unsquashfs /mnt/iso/casper/minimal.squashfs /mnt/target
   if [ -f /mnt/iso/casper/minimal.standard.squashfs ]; then
-    unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.squashfs || fail_and_halt "unsquashfs minimal.standard.squashfs failed."
+    _run_unsquashfs /mnt/iso/casper/minimal.standard.squashfs /mnt/target
   fi
   if [ -f /mnt/iso/casper/minimal.standard.en.squashfs ]; then
-    unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.en.squashfs || true
+    _run_unsquashfs /mnt/iso/casper/minimal.standard.en.squashfs /mnt/target 1
   fi
   MOD_DIRS="$(find /mnt/target/lib/modules /mnt/target/usr/lib/modules -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)"
   if [ -z "$MOD_DIRS" ] && [ -f /mnt/iso/casper/minimal.standard.live.squashfs ]; then
     log "  Extracting kernel/modules layer from minimal.standard.live.squashfs..."
-    unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.live.squashfs || true
+    _run_unsquashfs /mnt/iso/casper/minimal.standard.live.squashfs /mnt/target 1
   fi
   UNPACKED="1"
 fi
@@ -320,7 +351,7 @@ fi
 # Case 3: Classic Casper (Ubuntu 22.04 / Linux Mint / Pop!_OS)
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/casper/filesystem.squashfs ]; then
   log "  Detected Casper filesystem.squashfs layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/casper/filesystem.squashfs || fail_and_halt "unsquashfs casper/filesystem.squashfs failed (check if allocated disk size is large enough)."
+  _run_unsquashfs /mnt/iso/casper/filesystem.squashfs /mnt/target
   UNPACKED="1"
 fi
 
@@ -329,15 +360,15 @@ if [ "$UNPACKED" = "0" ]; then
   AIROOTFS="$(find /mnt/iso -maxdepth 3 -type f -name 'airootfs.sfs' 2>/dev/null | head -n1 || true)"
   if [ -n "$AIROOTFS" ]; then
     log "  Detected Arch/CachyOS layout: ${AIROOTFS}"
-    unsquashfs -f -d /mnt/target "$AIROOTFS" || fail_and_halt "unsquashfs ${AIROOTFS} failed (check if allocated disk size is large enough)."
+    _run_unsquashfs "$AIROOTFS" /mnt/target
     UNPACKED="1"
   else
     ROOTSFS="$(find /mnt/iso -maxdepth 3 -type f -name 'rootfs.sfs' 2>/dev/null | head -n1 || true)"
     if [ -n "$ROOTSFS" ]; then
       log "  Detected Manjaro/Calamares multi-sfs layout: ${ROOTSFS}"
-      unsquashfs -f -d /mnt/target "$ROOTSFS" || fail_and_halt "unsquashfs ${ROOTSFS} failed."
+      _run_unsquashfs "$ROOTSFS" /mnt/target
       DESKTOPSFS="$(dirname "$ROOTSFS")/desktopfs.sfs"
-      [ -f "$DESKTOPSFS" ] && unsquashfs -f -d /mnt/target "$DESKTOPSFS" || true
+      [ -f "$DESKTOPSFS" ] && _run_unsquashfs "$DESKTOPSFS" /mnt/target 1
       UNPACKED="1"
     fi
   fi
@@ -346,7 +377,7 @@ fi
 # Case 5: Debian Live
 if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/live/filesystem.squashfs ]; then
   log "  Detected Debian Live layout"
-  unsquashfs -f -d /mnt/target /mnt/iso/live/filesystem.squashfs || fail_and_halt "unsquashfs live/filesystem.squashfs failed (check if allocated disk size is large enough)."
+  _run_unsquashfs /mnt/iso/live/filesystem.squashfs /mnt/target
   UNPACKED="1"
 fi
 
@@ -355,7 +386,7 @@ if [ "$UNPACKED" = "0" ]; then
   BIG_SFS="$(find /mnt/iso -maxdepth 4 -type f \( -name '*.squashfs' -o -name '*.sfs' \) -exec ls -S {} + 2>/dev/null | head -n1 || true)"
   [ -n "$BIG_SFS" ] || fail_and_halt "Could not locate a squashfs root filesystem inside ${ISO_FILE}."
   log "  Detected generic squashfs: ${BIG_SFS}"
-  unsquashfs -f -d /mnt/target "$BIG_SFS" || fail_and_halt "unsquashfs ${BIG_SFS} failed (check if allocated disk size is large enough)."
+  _run_unsquashfs "$BIG_SFS" /mnt/target
   UNPACKED="1"
 fi
 
