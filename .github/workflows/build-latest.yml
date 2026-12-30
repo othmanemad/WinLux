@@ -90,7 +90,9 @@ jobs:
           "$exeHash  WinLux.exe`n$efiHash  winlux-grubx64.efi`n$zipHash  WinLux-latest-win64.zip`n" |
             Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -NoNewline
 
+          $cargoVer = (Select-String -Path "winlux-launcher/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
           @{
+            version = $cargoVer
             commit = $short
             full_commit = "${{ github.sha }}"
             built_at = $builtAt
