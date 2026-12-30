@@ -1,6 +1,4 @@
-# AGENTS.md — Operational Rules & Invariants for WinLux
-
-Read `CONTEXT.md` first for architecture, directory layout, and current state. Follow every rule below when modifying this repository.
+# Operational Rules & Invariants for WinLux
 
 ---
 
