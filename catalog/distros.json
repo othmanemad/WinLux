@@ -42,7 +42,37 @@
     "default_hostname": "winlux-fedora",
     "secure_boot_supported": true,
     "download_url": "https://fedoraproject.org/workstation/",
-    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Select an official Fedora Live .iso (Dracut) or import a WinLux .img.zst bundle."
+    "notes": "Fast release cadence with up-to-date Mesa, PipeWire, and Wayland stacks. Download an official persistent WinLux bundle, select a Fedora Live .iso, or import a local .img.zst bundle."
+  },
+  {
+    "id": "nobara",
+    "name": "Nobara Linux",
+    "tagline": "Gaming & content-creation Fedora spin with custom kernel patches",
+    "family": "fedora",
+    "desktop": "KDE Plasma",
+    "accent_rgb": [239, 68, 68],
+    "min_gib": 18,
+    "recommended_gib": 36,
+    "icon_file": "nobara.ico",
+    "default_hostname": "winlux-nobara",
+    "secure_boot_supported": true,
+    "download_url": "https://nobaraproject.org",
+    "notes": "Pre-tuned for gaming with patched kernel, Mesa, and multimedia codecs. Download the official persistent WinLux bundle, select a Nobara .iso, or import a local .img.zst bundle."
+  },
+  {
+    "id": "bazzite",
+    "name": "Bazzite",
+    "tagline": "SteamOS-inspired Fedora gaming desktop with controller-ready setup",
+    "family": "fedora",
+    "desktop": "KDE / Gaming Mode",
+    "accent_rgb": [139, 92, 246],
+    "min_gib": 20,
+    "recommended_gib": 40,
+    "icon_file": "bazzite.ico",
+    "default_hostname": "winlux-bazzite",
+    "secure_boot_supported": true,
+    "download_url": "https://bazzite.gg",
+    "notes": "Gaming-focused desktop built on Fedora/Universal Blue. Download the official persistent WinLux bundle or import a local .img.zst bundle."
   },
   {
     "id": "arch",

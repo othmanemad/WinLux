@@ -1,61 +1,74 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Reproducible WinLux Bundle Builder for Arch Linux & CachyOS.
+# Reproducible WinLux Persistent Bundle Builder for Arch Linux & CachyOS.
 # Produces: rootfs.img.zst, winlux-manifest.json, winlux-grubx64.efi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMMON_DIR="$(cd "$SCRIPT_DIR/../common" && pwd)"
 
-DISTRO="arch"
-DESKTOP="minimal"
+DISTRO="cachyos"
+DESKTOP="kde"
 FS_TYPE="ext4"
-SIZE_GIB="12"
+SIZE_GIB="20"
+ZSTD_LEVEL="15"
 OUT_DIR="$PWD/out-$DISTRO"
 DRY_RUN="0"
 
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [options]
-  --distro <arch|cachyos>     Target distribution (default: arch)
-  --desktop <minimal|kde|gnome> Desktop environment (default: minimal)
-  --fs <ext4|btrfs>           Root filesystem (default: ext4)
-  --size-gib <N>              Initial image build size in GiB (default: 12)
-  --out <DIR>                 Output bundle directory
-  --dry-run                   Validate tools and scripts without touching disk
+  --distro <arch|cachyos>       Target distribution (default: cachyos)
+  --desktop <minimal|kde|gnome> Desktop environment (default: kde)
+  --fs <ext4|btrfs>             Root filesystem (default: ext4)
+  --size-gib <N>                Initial image build size in GiB (default: 20)
+  --zstd-level <N>              Zstd compression level (default: 15)
+  --out <DIR>                   Output bundle directory
+  --dry-run                     Validate tools and scripts without touching disk
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --distro)   DISTRO="$2"; shift 2 ;;
-    --desktop)  DESKTOP="$2"; shift 2 ;;
-    --fs)       FS_TYPE="$2"; shift 2 ;;
-    --size-gib) SIZE_GIB="$2"; shift 2 ;;
-    --out)      OUT_DIR="$2"; shift 2 ;;
-    --dry-run)  DRY_RUN="1"; shift ;;
-    -h|--help)  usage; exit 0 ;;
-    *)          echo "Unknown option: $1" >&2; usage; exit 2 ;;
+    --distro)     DISTRO="$2"; shift 2 ;;
+    --desktop)    DESKTOP="$2"; shift 2 ;;
+    --fs)         FS_TYPE="$2"; shift 2 ;;
+    --size-gib)   SIZE_GIB="$2"; shift 2 ;;
+    --zstd-level) ZSTD_LEVEL="$2"; shift 2 ;;
+    --out)        OUT_DIR="$2"; shift 2 ;;
+    --dry-run)    DRY_RUN="1"; shift ;;
+    -h|--help)    usage; exit 0 ;;
+    *)            echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
 
 case "$DISTRO" in
-  arch)    DISTRO_NAME="Arch Linux"; KERNEL="/boot/vmlinuz-linux"; INITRD="/boot/initramfs-linux.img" ;;
+  arch)    DISTRO_NAME="Arch Linux"; KERNEL="/boot/vmlinuz-linux";         INITRD="/boot/initramfs-linux.img" ;;
   cachyos) DISTRO_NAME="CachyOS";    KERNEL="/boot/vmlinuz-linux-cachyos"; INITRD="/boot/initramfs-linux-cachyos.img" ;;
   *) echo "Unsupported --distro: $DISTRO" >&2; exit 2 ;;
 esac
 
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' "$SCRIPT_DIR/packages-minimal.txt")
 if [[ "$DISTRO" == "cachyos" ]]; then
-  PKGS=("${PKGS[@]/#linux$/linux-cachyos}")
+  NEW_PKGS=()
+  for p in "${PKGS[@]}"; do
+    if [[ "$p" == "linux" ]]; then
+      NEW_PKGS+=(linux-cachyos linux-cachyos-headers)
+    else
+      NEW_PKGS+=("$p")
+    fi
+  done
+  PKGS=("${NEW_PKGS[@]}")
+  PKGS+=(mesa vulkan-radeon vulkan-intel pipewire wireplumber sudo archlinux-keyring)
 fi
+
 case "$DESKTOP" in
-  kde)     PKGS+=(plasma-desktop sddm konsole dolphin) ;;
+  kde)     PKGS+=(plasma-desktop sddm konsole dolphin xdg-utils) ;;
   gnome)   PKGS+=(gnome gdm) ;;
   minimal) ;;
   *) echo "Unsupported --desktop: $DESKTOP" >&2; exit 2 ;;
 esac
 
-echo "=== WinLux Bundle Builder ==="
+echo "=== WinLux Persistent Bundle Builder ==="
 echo "  Distro   : $DISTRO_NAME ($DISTRO)"
 echo "  Desktop  : $DESKTOP"
 echo "  Root FS  : $FS_TYPE (${SIZE_GIB} GiB build image)"
@@ -83,6 +96,33 @@ if [[ "$EUID" -ne 0 ]]; then
   exit 1
 fi
 
+enable_cachyos_repos() {
+  local work="/tmp/cachyos-repo-bootstrap"
+  rm -rf "$work" && mkdir -p "$work"
+  pacman-key --init || true
+  pacman-key --populate archlinux || true
+  curl -fsSL "https://mirror.cachyos.org/cachyos-repo.tar.xz" -o "$work/cachyos-repo.tar.xz"
+  tar -xf "$work/cachyos-repo.tar.xz" -C "$work"
+  (cd "$work/cachyos-repo" && bash ./cachyos-repo.sh --install || true)
+  if ! grep -q '^\[cachyos\]' /etc/pacman.conf; then
+    pacman-key --recv-keys F3B607488DB35A47 --keyserver keyserver.ubuntu.com || true
+    pacman-key --lsign-key F3B607488DB35A47 || true
+    cat >> /etc/pacman.conf <<'REPO_EOF'
+
+[cachyos]
+Include = /etc/pacman.d/cachyos-mirrorlist
+REPO_EOF
+    if [[ ! -f /etc/pacman.d/cachyos-mirrorlist ]]; then
+      echo 'Server = https://mirror.cachyos.org/repo/$arch/$repo' > /etc/pacman.d/cachyos-mirrorlist
+    fi
+  fi
+  pacman -Sy --noconfirm
+}
+
+if [[ "$DISTRO" == "cachyos" ]]; then
+  enable_cachyos_repos
+fi
+
 mkdir -p "$OUT_DIR"
 RAW_IMG="$OUT_DIR/rootfs.img"
 WORK_MNT="$(mktemp -d /tmp/winlux-build.XXXXXX)"
@@ -106,6 +146,18 @@ else
 fi
 
 pacstrap -K "$WORK_MNT" "${PKGS[@]}"
+
+if [[ "$DISTRO" == "cachyos" ]]; then
+  cp -f /etc/pacman.d/cachyos-mirrorlist "$WORK_MNT/etc/pacman.d/cachyos-mirrorlist" || true
+  if ! grep -q '^\[cachyos\]' "$WORK_MNT/etc/pacman.conf"; then
+    cat >> "$WORK_MNT/etc/pacman.conf" <<'REPO_EOF'
+
+[cachyos]
+Include = /etc/pacman.d/cachyos-mirrorlist
+REPO_EOF
+  fi
+fi
+
 install -Dm644 "$COMMON_DIR/winlux-loop.install" "$WORK_MNT/etc/initcpio/install/winlux-loop"
 install -Dm644 "$COMMON_DIR/winlux-loop.hook"    "$WORK_MNT/etc/initcpio/hooks/winlux-loop"
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py" "$WORK_MNT/usr/local/bin/winlux-firstboot"
@@ -116,6 +168,11 @@ echo 'HOOKS=(base udev autodetect microcode modconf block winlux-loop filesystem
 
 arch-chroot "$WORK_MNT" bash -euo pipefail -c '
   systemctl enable NetworkManager.service winlux-firstboot.service
+  if systemctl list-unit-files sddm.service >/dev/null 2>&1; then
+    systemctl enable sddm.service
+  elif systemctl list-unit-files gdm.service >/dev/null 2>&1; then
+    systemctl enable gdm.service
+  fi
   mkinitcpio -P
   pacman -Scc --noconfirm || true
 '
@@ -146,6 +203,6 @@ cat > "$OUT_DIR/winlux-manifest.json" <<EOF
 }
 EOF
 
-zstd -T0 -9 --rm -f "$RAW_IMG" -o "$OUT_DIR/rootfs.img.zst"
+zstd -T0 "-${ZSTD_LEVEL}" --rm -f "$RAW_IMG" -o "$OUT_DIR/rootfs.img.zst"
 "$COMMON_DIR/build-efi.sh" "$OUT_DIR"
 echo "WinLux bundle built in $OUT_DIR"
