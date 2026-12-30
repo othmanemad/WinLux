@@ -2,6 +2,8 @@
 
 **Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI)**
 
+**Persistent bundles** - work in progress 
+
 WinLux lets you boot and install Linux distributions directly from a Windows PC — using either a **standard Linux `.iso` image** (most common) or a persistent **Wubi-style `.img.zst` loop bundle** (`C:\WinLux\<distro>\<distro>.img`, zero repartitioning required) — and automatically adds each distro's **own icon to your Windows Desktop**.
 
 Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly into Linux (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Windows always stays your default OS, so a normal reboot returns straight to Windows.
