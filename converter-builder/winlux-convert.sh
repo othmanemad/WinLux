@@ -432,6 +432,8 @@ for f in /mnt/target/etc/sudoers.d/*; do
   fi
 done
 rm -f /mnt/target/etc/polkit-1/rules.d/49-nopasswd_global.rules 2>/dev/null || true
+# Live-session SSH config that allows root login (the SSH service is disabled further down).
+rm -f /mnt/target/etc/ssh/sshd_config.d/10-archiso.conf 2>/dev/null || true
 
 # Disable SELinux on Fedora/Nobara loop images (unlabeled ext4)
 USE_SELINUX_ZERO="0"
@@ -606,9 +608,19 @@ mkdir -p /etc/sudoers.d
 printf '%%wheel ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-winlux
 chmod 440 /etc/sudoers.d/10-winlux
 
+# The CachyOS live ISO ships root with an empty password, so anyone could log in as root on a
+# text console. Lock it, but only if the user can use sudo, or nobody could become root.
+if grep -q '^root::' /etc/shadow && id -nG "$USER_NAME" | tr ' ' '\n' | grep -qxE 'wheel|sudo'; then
+  passwd -l root
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
   for svc in NetworkManager.service bluetooth.service sddm.service gdm.service gdm3.service lightdm.service; do
     systemctl enable "$svc" 2>/dev/null || true
+  done
+  # The CachyOS live ISO starts SSH with password login on. Users can turn it back on themselves.
+  for svc in sshd.service sshd.socket ssh.service ssh.socket; do
+    systemctl disable "$svc" 2>/dev/null || true
   done
   # Prevent periodic fstrim from sending unsupported DISCARD/WRITE_ZEROES to NTFS loop files
   systemctl mask fstrim.timer 2>/dev/null || true

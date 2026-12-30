@@ -48,6 +48,12 @@ fi
 if [ -f /etc/sudoers.d/10-winlux ]; then
   echo "BOOT2_SUDOERS_OK=yes"
 fi
+if [ "$(echo 'TestPassword123!' | timeout 20 runuser -u winluxtest -- sudo -S -k whoami 2>/dev/null)" = "root" ]; then
+  echo "BOOT2_SUDO_PASSWORD_OK=yes"
+fi
+if timeout 20 runuser -u winluxtest -- sudo -k -n true 2>/dev/null; then
+  echo "BOOT2_SUDO_WITHOUT_PASSWORD=allowed"
+fi
 if grep -q " /mnt/host " /proc/mounts 2>/dev/null; then
   echo "BOOT2_HOST_MNT_OK=yes"
 fi
@@ -141,7 +147,7 @@ APT_EOF
     mkdir -p "$WORK/iso_stage/arch/x86_64"
     DOCKER_CID="winlux-arch-ci-$$"
     docker run --name "$DOCKER_CID" archlinux:latest /bin/bash -euo pipefail -c '
-      pacman -Syu --noconfirm linux mkinitcpio systemd sudo util-linux kmod e2fsprogs ntfs-3g
+      pacman -Syu --noconfirm linux mkinitcpio systemd sudo util-linux kmod e2fsprogs ntfs-3g openssh
       pacman -Scc --noconfirm || true
       # Simulate real Arch/CachyOS live-ISO quirks that WinLux must cleanly strip/override:
       mkdir -p /etc/mkinitcpio.conf.d /etc/sddm.conf.d
@@ -152,6 +158,10 @@ APT_EOF
       printf "%%wheel ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/g_wheel
       printf "polkit.addRule(function(a, s) { if (s.isInGroup(\"wheel\")) return polkit.Result.YES; });\n" \
         > /etc/polkit-1/rules.d/49-nopasswd_global.rules
+      passwd -d root
+      mkdir -p /etc/ssh/sshd_config.d
+      printf "PasswordAuthentication yes\nPermitRootLogin yes\n" > /etc/ssh/sshd_config.d/10-archiso.conf
+      systemctl enable sshd.service
       # Plant a stale live-CD initramfs without winlux-loop to prove WinLux wipes & rebuilds it!
       dd if=/dev/zero of=/boot/initramfs-linux.img bs=1M count=2 status=none
     '
@@ -324,6 +334,12 @@ grep -q "WINLUX_BOOT2_RESULT=PERSISTENT_BOOT_OK" "$WORK/boot2.log" \
   || { echo "ERROR: Boot 2 did not report PERSISTENT_BOOT_OK"; exit 1; }
 grep -q "BOOT2_HOST_MNT_OK=yes" "$WORK/boot2.log" \
   || { echo "ERROR: Boot 2 did not move /winlux_host to /mnt/host"; exit 1; }
+grep -q "BOOT2_SUDO_PASSWORD_OK=yes" "$WORK/boot2.log" \
+  || { echo "ERROR: sudo did not accept the user's password!"; exit 1; }
+if grep -q "BOOT2_SUDO_WITHOUT_PASSWORD=allowed" "$WORK/boot2.log"; then
+  echo "ERROR: sudo gave root without a password!"
+  exit 1
+fi
 if grep -q "WRITE_ZEROES" "$WORK/boot2.log"; then
   echo "ERROR: Boot 2 emitted WRITE_ZEROES kernel errors!"
   exit 1
@@ -353,6 +369,10 @@ grep -qE '^(wheel|sudo):([^:]*:){2}(.*,)?winluxtest(,|$)' "$WORK/mnt_verify/etc/
   || { echo "ERROR: winluxtest is not in wheel or sudo, so sudo would be denied!"; exit 1; }
 ! grep -qE '^root:([^:]*:){2}(.*,)?winluxtest(,|$)' "$WORK/mnt_verify/etc/group" \
   || { echo "ERROR: winluxtest was wrongly added to the root group!"; exit 1; }
+! grep -q '^root::' "$WORK/mnt_verify/etc/shadow" \
+  || { echo "ERROR: root has an empty password!"; exit 1; }
+[[ -z "$(find "$WORK/mnt_verify/etc/systemd/system" -path '*.wants/ssh*')" ]] \
+  || { echo "ERROR: SSH is still enabled!"; exit 1; }
 
 if [[ "$DISTRO_FAMILY" = "arch" ]]; then
   [[ ! -f "$WORK/mnt_verify/etc/mkinitcpio.conf.d/archiso.conf" ]] \
@@ -361,6 +381,8 @@ if [[ "$DISTRO_FAMILY" = "arch" ]]; then
     || { echo "ERROR: liveuser was not removed!"; exit 1; }
   [[ ! -e "$WORK/mnt_verify/etc/sudoers.d/g_wheel" && ! -e "$WORK/mnt_verify/etc/polkit-1/rules.d/49-nopasswd_global.rules" ]] \
     || { echo "ERROR: live-session passwordless root rules were not removed!"; exit 1; }
+  [[ ! -e "$WORK/mnt_verify/etc/ssh/sshd_config.d/10-archiso.conf" ]] \
+    || { echo "ERROR: live-session SSH config was not removed!"; exit 1; }
 fi
 
 if [[ "$DISTRO_FAMILY" = "fedora" ]]; then

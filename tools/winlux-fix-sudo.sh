@@ -34,6 +34,14 @@ done
 [ -n "$ADMIN" ] || die "neither a wheel nor a sudo group exists."
 
 echo "Fixing user '$TARGET' (admin group: $ADMIN)..."
+# Leftovers from the CachyOS live session that give every wheel member root without a password.
+# Remove them before adding the user to wheel, so a failure below cannot leave them active.
+if grep -qsE '^%wheel[[:space:]].*NOPASSWD:[[:space:]]*ALL' /etc/sudoers.d/g_wheel; then
+  rm -f /etc/sudoers.d/g_wheel
+fi
+rm -f /etc/polkit-1/rules.d/49-nopasswd_global.rules
+rm -f /etc/ssh/sshd_config.d/10-archiso.conf
+
 usermod -aG "$ADMIN" "$TARGET"
 for g in video audio input network lp plugdev storage render; do
   if grep -q "^${g}:" /etc/group; then usermod -aG "$g" "$TARGET"; fi
@@ -55,15 +63,27 @@ fi
 grep -qE '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers \
   || echo "WARNING: /etc/sudoers does not include /etc/sudoers.d, so the rule may be ignored."
 
-# Leftovers from the CachyOS live session that give every wheel member root without a password.
-if grep -qsE '^%wheel[[:space:]].*NOPASSWD:[[:space:]]*ALL' /etc/sudoers.d/g_wheel; then
-  rm -f /etc/sudoers.d/g_wheel
+in_group "$TARGET" "$ADMIN" || die "'$TARGET' is still not in $ADMIN."
+
+# The CachyOS live ISO leaves root with an empty password. Lock it last, and only once the user
+# has a password and sudo accepts them, so this never removes the only way to become root.
+if grep -q '^root::' /etc/shadow; then
+  if passwd -S "$TARGET" | grep -qE "^$TARGET PS? " \
+    && LC_ALL=C sudo -l -U "$TARGET" | grep -qE '^[[:space:]]+\(ALL( : ALL)?\) ALL$'; then
+    passwd -l root >/dev/null
+    echo "Locked the root account, which had an empty password."
+  else
+    echo "WARNING: root has an empty password. Not locking it, because '$TARGET' cannot use sudo yet."
+  fi
 fi
-rm -f /etc/polkit-1/rules.d/49-nopasswd_global.rules
 sync
 
-in_group "$TARGET" "$ADMIN" || die "'$TARGET' is still not in $ADMIN."
 echo "Done: $(id "$TARGET")"
+echo "sudo now asks for the password of '$TARGET'."
+echo "If you kept the default WinLux password (winlux), change it now:  passwd $TARGET"
+if [ -e /etc/systemd/system/multi-user.target.wants/sshd.service ]; then
+  echo "SSH login is on. If you do not use it, turn it off:  sudo systemctl disable --now sshd"
+fi
 if [ "$$" -eq 1 ] || [ "$PPID" -eq 1 ]; then
   echo "Now type:  exec /sbin/init"
 else
