@@ -722,6 +722,47 @@ mod tests {
         assert_eq!(parse_sha256_for_asset(sums, "missing.exe"), None);
     }
 
+    /// Live network check of the real updater path (run with `--ignored`).
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_updater_probe_and_download() {
+        let exe = std::env::current_exe().unwrap();
+        let (cur_hash, cand) = fetch_current_and_best_candidate(&exe).expect("probe failed");
+        println!("cur_hash={cur_hash}");
+        println!(
+            "cand tag={} version={:?} commit={:?} exe_hash={:?} url={}",
+            cand.tag, cand.version, cand.commit, cand.exe_hash, cand.exe_url
+        );
+        for old in ["0.9.0", "0.10.0", "0.11.0"] {
+            let newer = is_remote_newer(
+                old,
+                "0000000",
+                &cur_hash,
+                cand.version.as_deref(),
+                cand.commit.as_deref(),
+                cand.exe_hash.as_deref(),
+            );
+            println!("from v{old}: update available = {newer}");
+            assert!(newer, "v{old} should see an update");
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = std::env::temp_dir().join("winlux-updater-live-test.exe");
+        stream_download_exe(&cand.exe_url, &out, &display_tag_for(&cand), &tx).expect("download failed");
+        let statuses: Vec<String> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                UpdateEvent::Status(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        println!("progress events={} last={:?}", statuses.len(), statuses.last());
+        let got = file_sha256_lower(&out).unwrap();
+        println!("downloaded sha={got}");
+        assert_eq!(Some(got), cand.exe_hash);
+        let _ = std::fs::remove_file(out);
+    }
+
     #[test]
     fn parse_sha256_rejects_malformed_lines() {
         let sums = "notahash WinLux.exe\n1234  WinLux.exe\n\n";
