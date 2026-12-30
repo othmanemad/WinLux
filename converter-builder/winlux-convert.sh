@@ -423,6 +423,15 @@ for f in /mnt/target/etc/sddm.conf.d/*.conf; do
   fi
 done
 rm -f /mnt/target/etc/sddm.conf.d/autologin.conf 2>/dev/null || true
+# Remove live-session rules that give wheel/sudo members root without a password. The converted
+# user joins those groups, and these files would override the password rule in 10-winlux.
+for f in /mnt/target/etc/sudoers.d/*; do
+  [ -f "$f" ] || continue
+  if grep -qE '^[[:space:]]*(%wheel|%sudo|liveuser)[[:space:]].*NOPASSWD:[[:space:]]*ALL' "$f" 2>/dev/null; then
+    rm -f "$f"
+  fi
+done
+rm -f /mnt/target/etc/polkit-1/rules.d/49-nopasswd_global.rules 2>/dev/null || true
 
 # Disable SELinux on Fedora/Nobara loop images (unlabeled ext4)
 USE_SELINUX_ZERO="0"

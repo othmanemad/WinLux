@@ -148,6 +148,10 @@ APT_EOF
       printf "HOOKS=(base udev archiso_loop_mnt)\n" > /etc/mkinitcpio.conf.d/archiso.conf
       printf "[Autologin]\nUser=liveuser\nSession=plasma\n" > /etc/sddm.conf.d/autologin.conf
       useradd -m liveuser || true
+      mkdir -p /etc/sudoers.d /etc/polkit-1/rules.d
+      printf "%%wheel ALL=(ALL) NOPASSWD: ALL\n" > /etc/sudoers.d/g_wheel
+      printf "polkit.addRule(function(a, s) { if (s.isInGroup(\"wheel\")) return polkit.Result.YES; });\n" \
+        > /etc/polkit-1/rules.d/49-nopasswd_global.rules
       # Plant a stale live-CD initramfs without winlux-loop to prove WinLux wipes & rebuilds it!
       dd if=/dev/zero of=/boot/initramfs-linux.img bs=1M count=2 status=none
     '
@@ -355,6 +359,8 @@ if [[ "$DISTRO_FAMILY" = "arch" ]]; then
     || { echo "ERROR: archiso.conf was not stripped!"; exit 1; }
   ! grep -q '^liveuser:' "$WORK/mnt_verify/etc/passwd" \
     || { echo "ERROR: liveuser was not removed!"; exit 1; }
+  [[ ! -e "$WORK/mnt_verify/etc/sudoers.d/g_wheel" && ! -e "$WORK/mnt_verify/etc/polkit-1/rules.d/49-nopasswd_global.rules" ]] \
+    || { echo "ERROR: live-session passwordless root rules were not removed!"; exit 1; }
 fi
 
 if [[ "$DISTRO_FAMILY" = "fedora" ]]; then

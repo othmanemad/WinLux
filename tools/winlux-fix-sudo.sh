@@ -54,6 +54,12 @@ if ! grep -qsE "^%${ADMIN}[[:space:]]+ALL=" "$RULES"; then
 fi
 grep -qE '^[@#]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers \
   || echo "WARNING: /etc/sudoers does not include /etc/sudoers.d, so the rule may be ignored."
+
+# Leftovers from the CachyOS live session that give every wheel member root without a password.
+if grep -qsE '^%wheel[[:space:]].*NOPASSWD:[[:space:]]*ALL' /etc/sudoers.d/g_wheel; then
+  rm -f /etc/sudoers.d/g_wheel
+fi
+rm -f /etc/polkit-1/rules.d/49-nopasswd_global.rules
 sync
 
 in_group "$TARGET" "$ADMIN" || die "'$TARGET' is still not in $ADMIN."
