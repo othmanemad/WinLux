@@ -2,9 +2,7 @@
 
 **Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI)**
 
-**Persistent bundles** - work in progress 
-
-WinLux lets you boot and install Linux distributions directly from a Windows PC — using either a **standard Linux `.iso` image** (most common) or a persistent **Wubi-style `.img.zst` loop bundle** (`C:\WinLux\<distro>\<distro>.img`, zero repartitioning required) — and automatically adds each distro's **own icon to your Windows Desktop**.
+WinLux lets you install and boot full, **100% persistent** Linux distributions directly from your Windows PC using **any official Linux `.iso`** downloaded straight from its upstream website — with **zero repartitioning**, **zero hosted third-party distro images**, and a dedicated **Windows Desktop icon** for each distro.
 
 Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly into Linux (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Windows always stays your default OS, so a normal reboot returns straight to Windows.
 
@@ -22,179 +20,139 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ## Features
 
-- **Local Official `.iso` → Persistent Loop Converter (Zero Hosted Distros):** Bring any official Linux `.iso` directly from its upstream website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Debian, Arch, EndeavourOS, etc.). WinLux uses one tiny (~50 MB) open-source Alpine converter image locally on your PC to unpack the official `.iso` into a 100% persistent `ext4`/`btrfs` loop disk — keeping all official drivers, desktop themes, Wi-Fi, Bluetooth, and apps, with zero third-party distro hosting or trademark gray areas.
-- **Full Desktops, Drivers, Account Setup & SELinux Handling:** Configures username, password (auto-scrubbed after first boot), sudoers, graphical auto-login (SDDM/GDM/LightDM), and `SELINUX=disabled` / `selinux=0` automatically during conversion.
-- **Intuitive Live Converter Downloader & CDN-Direct Updater:** Live streaming progress bar with byte counter (`Downloaded / Total`), transfer speed (`MB/s`), smoothed **ETA**, 3-stage pipeline indicator, one-click **Cancel**, and a fast CDN-direct self-updater with no GitHub REST API rate limits.
+- **Local Official `.iso` → Persistent Loop Converter (v0.13.0):** Bring any official Linux `.iso` directly from its upstream website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Debian, Arch, EndeavourOS, etc.). WinLux uses one tiny (~74 MiB) distro-neutral, open-source Alpine Linux converter image (`converter-builder/`) locally on your PC to unpack the official `.iso` into a writable `ext4`/`btrfs` loop disk (`<Drive>:\WinLux\<id>\<id>.img`). You keep **100% of the distro's real desktop, drivers, Wi-Fi, Bluetooth, audio, and apps**, and all files, installed software, and system updates save permanently across reboots — with **zero** third-party distro hosting or trademark gray areas.
+- **Automated Account Setup, Desktop Auto-Login & SELinux Handling:** Set your Linux **Username**, **Password** (automatically scrubbed from `convert.json` immediately after first boot), **Hostname**, **Timezone**, **Keymap**, and **Auto-login** (SDDM, GDM/GDM3, LightDM) right inside WinLux. Automatically disables SELinux on unlabeled Fedora/Nobara loop images so they boot cleanly.
+- **Quick Live Test (`.iso`) Mode:** Want to test hardware compatibility before installing? Boot any official `.iso` directly in RAM as a temporary live session with zero conversion.
+- **Intuitive Live Converter Downloader & CDN-Direct Updater:** Real-time streaming progress bar with byte counter (`Downloaded / Total`), transfer speed (`MB/s`), smoothed **ETA**, 3-stage pipeline indicator, one-click **Cancel**, and a fast CDN-direct self-updater with no GitHub REST API rate limits.
 - **Startup Install Mode Guide & Quick Update Check:** Closeable welcome box on launch clearly contrasting **Persistent Install from `.iso`** vs. **Quick Live Test (`.iso`)**, plus an always-visible **`Check for updates`** button beside the version tag at the bottom-left.
-- **Universal NTFS+ISO9660 GRUB Auto-Loader:** Automatically ships & caches a standalone `winlux-grubx64.efi` with `ntfs`, `iso9660`, `ext2`, `btrfs`, `loopback`, and `${cmdpath}/grub.cfg` built in.
-- **Storage Size Slider with Safety Bounds (v0.7.0):** Choose your exact storage size in **both** ISO and Bundle modes with clear **Min needed**, **Recommended**, and **Max safe** badges (always keeping 4 GiB headroom on the Windows drive), quick-select presets (`Min`, `Rec`, `64 GiB`, `128 GiB`), and an optional sparse `<id>-storage.img` file reservation for ISO installs.
-- **Hardened Windows OS Wipe Protection (v0.7.0):** Both the UI lockout and backend pre-wipe verification inspect every partition on a target physical disk and permanently refuse to wipe any disk containing Windows (`\Windows\System32\ntoskrnl.exe`), the active OS drive, an EFI system partition, a boot partition, or a recovery partition.
-- **Standard `.iso` Image Support (v0.2.0+):** Pick any official Linux `.iso` (Ubuntu, Linux Mint, Fedora, Arch Linux, CachyOS, Debian, or custom). WinLux inspects the ISO on Windows, detects the volume label and boot preset (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live), generates a UUID-anchored GRUB loopback config, and optionally copies the ISO into `WinLux\<id>\` for safekeeping. *(Note: standard `.iso` images boot a **read-only live session/installer** — changes in RAM reset on reboot unless you install onto a secondary drive or format & mount the optional `<id>-storage.img` file inside Linux.)*
-- **Non-Windows Drive Installs (v0.3.0):** Install **Loop / ISO images** onto any secondary internal or removable **USB** volume without erasing data, **or** perform a full **Dedicated Whole-Drive** GPT install (512 MiB FAT32 standalone EFI + NTFS ISO data or raw Linux root partition) onto any non-Windows physical disk with OS-disk lockouts and explicit `ERASE DISK N` confirmation.
-- **Persistent Loop Mode (`.img.zst` Bundles):** Extracts a **100% persistent** `ext4`/`btrfs` Linux root image onto Windows or secondary drives — all files, apps, drivers, and updates save automatically across reboots, with full first-boot user/hostname provisioning.
-- **AMOLED True-Black UI (v0.5.0):** Pure `#000000` OLED-friendly theme, custom vector-painted indicators (zero missing glyph boxes), real WinLux titlebar/taskbar icon, responsive 2-column distro cards & full-width source tabs (zero clipping), fixed top-down System Health sidebar card, and fluid 3-zone wizard layout.
-- **Post-Install Script Support (v0.4.0):** Attach any supported script (`.sh`, `.bash`, `.py`, `.pl`, `.zsh`) during Step 2 to automate software/driver installs or tweaks. WinLux automatically converts Windows CRLF endings to Unix LF, stages it in `post-install\`, and wires first-boot execution (user terminal autostart or root systemd service + Desktop re-run shortcut) for `.img.zst` bundles.
-- **Multi-Distro Desktop Icons:** Every installed distro gets its own `.ico` Windows Desktop shortcut (`Launch CachyOS`, `Launch Ubuntu`, `Launch Fedora`, etc.).
-- **Clean Uninstall:** Removes the distro's BCD entry, `\EFI\WinLux-<id>\` folder, Desktop shortcut, and `WinLux\<id>\` metadata directory cleanly.
+- **Universal NTFS+ISO9660 GRUB Auto-Loader:** Ships & caches a standalone `winlux-grubx64.efi` with `ntfs`, `iso9660`, `ext2`, `btrfs`, `loopback`, and `${cmdpath}/grub.cfg` built in. Stage-1 converter files live on NTFS (not on the Windows ESP), so even small 100 MiB EFI partitions never run out of space.
+- **Storage Size Slider with Safety Bounds:** Choose your exact storage size with clear **Min needed**, **Recommended**, and **Max safe** badges (always keeping 4 GiB free headroom on Windows) and quick-select presets (`Min`, `Rec`, `64 GiB`, `128 GiB`).
+- **Hardened Windows OS Wipe Protection:** Both UI lockouts and backend pre-wipe verification inspect every partition on a target physical disk and permanently refuse to wipe any disk containing Windows (`\Windows\System32\ntoskrnl.exe`), the active OS drive, an EFI system partition, a boot partition, or a recovery partition.
+- **Non-Windows Drive Installs:** Store loop images on any secondary internal drive (`D:\`) or USB volume without erasing data, or perform a **Dedicated Whole-Drive** GPT install (Live ISO or Local `.img.zst` bundle) onto a spare non-Windows disk with explicit `ERASE DISK N` confirmation.
+- **AMOLED True-Black UI:** Pure `#000000` OLED-friendly theme, custom vector-painted icons and progress bars, responsive 2-column distro cards, fixed System Health sidebar, and fluid 3-step wizard layout.
+- **Post-Install Script Support:** Attach any `.sh`, `.bash`, `.py`, `.pl`, or `.zsh` script during Step 2 to automate software/driver installs or tweaks (CRLF → LF normalized automatically).
+- **Multi-Distro Desktop Icons & Clean Two-Step Uninstall:** Every installed distro gets its own `.ico` Windows Desktop shortcut (`Launch CachyOS`, `Launch Ubuntu`, `Launch Fedora`, etc.) and cleanly removes its BCD entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and install directory with two-step confirmation.
 
 ---
 
 ## Quick Start — Step-by-Step Guide (For Everyone)
 
-> **New to Linux or dual-booting?** Follow the steps below carefully — in **Loop Image** mode, WinLux does **not** repartition or erase your Windows drive, and Windows always stays your default OS.
+> **New to Linux or dual-booting?** Follow the steps below — in **Loop Image** mode (the default), WinLux **never** repartitions or erases your Windows drive, and Windows always stays your default OS.
 
 ### Before You Start (Checklist)
 
 1. **Download WinLux:** Grab **`WinLux.exe`** (or **`WinLux-vX.Y.Z-win64.zip`**) from the [latest GitHub Release](https://github.com/pittyright-sudo/WinLux/releases/latest).
    - *Optional integrity check (PowerShell):* compare `Get-FileHash -Algorithm SHA256 .\WinLux.exe` against `SHA256SUMS.txt` from the same release.
-2. **Download a Linux image:**
-   - **Easiest (most common):** Download an official **`.iso`** file from your distro's website (Ubuntu, Linux Mint, Fedora, CachyOS, Arch Linux, Debian).
-   - **Persistent loop image (power users):** Prepare or build a WinLux **`.img.zst` bundle** (`rootfs.img.zst`, `winlux-manifest.json`, `winlux-grubx64.efi`).
+2. **Download an official Linux `.iso`:** Download an official `.iso` directly from your chosen distro's website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Arch Linux, Debian, etc.) — WinLux also provides a direct link to each distro's official download page inside Step 1.
 3. **Disable Windows Fast Startup:**
-   - Either open WinLux → **Settings & Tools** → **Disable Fast Startup (`powercfg /h off`)**, **or** turn it off in **Control Panel → Power Options → Choose what the power buttons do**.
+   - Open WinLux → **Settings & Tools** → **Disable Fast Startup (`powercfg /h off`)**, **or** disable it in **Control Panel → Power Options → Choose what the power buttons do**.
    - *Why?* Fast Startup leaves your Windows NTFS drive in a hibernated state that Linux refuses to mount read-write cleanly.
 4. **Turn Secure Boot OFF in your PC's UEFI/BIOS** *(required for stock `.iso` images and unsigned GRUB loaders)*.
-5. **Check BitLocker:** Make sure the drive where you plan to store the Linux image is **decrypted / BitLocker disabled**.
+5. **Check BitLocker:** Make sure the drive hosting the Linux image is **decrypted / BitLocker disabled**.
 
-### Step 1 — Open WinLux & Choose a Distro + Source
+### Step 1 — Open WinLux & Choose a Distro + Official `.iso`
 
 1. Double-click **`WinLux.exe`** and accept the **Administrator (UAC)** prompt *(elevation is required to register the UEFI boot entry and mount the EFI System Partition)*.
 2. Click **Install Distro** (or **+ Install Distro**).
-3. Use the search bar or family pills (**All**, **Arch**, **Debian**, **Fedora**, **Custom**) and click the card matching your distro.
+3. Use the search bar or family pills (**All**, **Arch**, **Debian**, **Fedora**, **Custom**) and pick your distro.
 4. Under **Installation Source**:
-   - **ISO Image (`.iso`) — Most Common:** Click **Browse .iso...** and pick your downloaded `.iso`. WinLux automatically inspects it and detects its volume label, kernel/initrd, and boot preset.
-   - **WinLux Bundle (`.img.zst`):** Click **Browse Folder...** and select the folder containing `rootfs.img.zst`, `winlux-manifest.json`, and `winlux-grubx64.efi`.
-5. Wait until the source badges turn green (**`✓ Source ready to configure`**), then click **Next: Storage & Options →**.
+   - **Persistent Install from `.iso` (Recommended — Default):** Click **Browse .iso** and select your downloaded official `.iso`. WinLux will automatically download & SHA-256-verify the one-time ~74 MiB open-source Alpine converter image (or click **Pre-download Converter** now to cache it upfront with live progress, speed & ETA).
+   - **Quick Live Test (`.iso`):** Select this only if you want a temporary RAM live session without converting.
+   - **Local Bundle (`.img.zst`):** Advanced option if you built your own `.img.zst` locally with `distro-builder/`.
+5. Once the source badges turn green (**`Source ready to configure`**), click **Next: Storage & Options >**.
 
-### Step 2 — Pick Where to Install & Options
+### Step 2 — Configure Storage, Account & Options
 
-1. Choose an **Install Mode**:
-   - **Loop Image on Any Drive (Recommended — Keep Existing Data):** Select `C:\`, a secondary internal drive (`D:\`), or a USB drive (`[USB]`). All existing files stay untouched.
-     - *Storage Size slider (ISO & Bundle):* Shows **Min needed**, **Recommended**, and **Max safe** (keeps 4 GiB free headroom on Windows) plus quick-select buttons (`Min`, `Rec`, `64 GiB`, `128 GiB`).
-     - *ISO mode:* Boots the distro's read-only **live session/installer** (changes in RAM reset on reboot). Keep **Copy .iso into the WinLux folder** checked so moving/deleting your Downloads copy later won't break booting, and optionally reserve a sparse `<id>-storage.img` file (format & mount manually in Linux — see `storage-README.txt`).
-     - *Bundle mode (`.img.zst`):* **Full persistent install** — all files, apps, drivers, and updates save automatically across reboots. Pick your **Root Filesystem** (`ext4` is easiest to resize; `btrfs` supports snapshots/zstd).
-   - **Dedicated Whole Drive (Erase Non-Windows Disk):** Select a spare secondary SSD/HDD or USB drive *(disks containing Windows OS, EFI system, boot, or recovery partitions and read-only drives are permanently locked and verified before wiping)*. To unlock installing, check the acknowledgment box and type **`ERASE DISK N`** (matching the selected disk number).
-2. *(Bundle mode only)* Fill in your **Username** (lowercase, no spaces), **Hostname**, **Timezone**, and **Keymap**.
-   - *(ISO mode boots into the distro's own live session/installer, so Linux account setup is skipped.)*
-3. Leave **Add distro icon shortcut to Windows Desktop** checked.
-4. *(Optional)* Under **Post-Install Script (Optional)**, click **Browse Script...** to attach any **`.sh`**, **`.bash`**, **`.py`**, **`.pl`**, or **`.zsh`** file (for installing apps, drivers, or tweaks). WinLux automatically converts Windows line endings (`CRLF`) to Unix (`LF`).
-   - *Bundle mode:* Choose **Auto-run on first boot** and whether to run as **Normal User** *(opens a terminal on first login — recommended)* or **Root** *(unattended background service after network is online)*.
-   - *ISO mode:* The script is staged in `WinLux\<id>\post-install\` (along with a `README.txt`) so you can run it right after booting.
-5. Click **Next: Review & Install →**.
+1. **Install Mode & Folder:** Keep **Loop Image on Windows Drive (No Repartitioning)** selected, pick your drive (`C:\`, `D:\`, or USB) and **Browse Folder** for the install directory.
+2. **Storage Size & Filesystem:** Drag the **Storage Size** slider (shows **Min needed**, **Recommended**, and **Max safe** with 4 GiB Windows headroom) and pick **`ext4`** (easiest to resize) or **`btrfs`** (snapshots/zstd).
+   - Leave **Copy `.iso` into the install folder** and **Delete temporary `.iso` copy automatically after conversion succeeds** checked to keep things clean and reclaim disk space afterward.
+3. **Linux Account & Desktop Integration:** Set your **Username** (lowercase), **Password** (with Show/Hide toggle — auto-scrubbed from `convert.json` after first boot), **Hostname**, **Timezone**, and **Keymap**, and keep **Auto-login** + **Desktop icon** checked.
+4. *(Optional)* Attach a **Post-Install Script** (`.sh`, `.bash`, `.py`, `.pl`, `.zsh`) — WinLux normalizes CRLF to LF automatically.
+5. Click **Next: Review & Install >**.
 
 ### Step 3 — Review & Install
 
-1. Check the **Installation Summary** and **Pre-flight Checklist**.
-2. Fix any red **`✕`** items (if shown) and review any amber **`⚠`** reminders (Fast Startup / Secure Boot).
-3. Click **Install \<Distro Name\>** and wait for the progress bar and log console to reach `100%`.
-   - *(Tip: Experienced users can click **Export Dry-Run JSON** first to inspect the exact `install.json` before making changes.)*
+1. Verify the **Installation Summary** and **Pre-flight Checklist**.
+2. Click **Install \<Distro Name\>** and wait for the progress bar and log console to reach `100%`.
 
-### Step 4 — Boot Into Linux & Return to Windows
+### Step 4 — First-Boot Conversion (~60–90s) & Daily Booting
 
-- **Boot Linux:** Double-click **`Launch <Distro Name>`** on your **Windows Desktop** *(or open WinLux → **Installed Distros** → **Launch → Confirm Reboot?**)*. Your PC performs a **one-shot UEFI reboot** straight into Linux.
-- **Return to Windows:** Simply **reboot normally** inside Linux. Because WinLux registers every distro with `/addlast` and uses `bootsequence` for launches, Windows always remains your default OS.
+- **First Boot (Automatic Local Conversion):** Double-click **`Launch <Distro Name>`** on your Windows Desktop. Your PC boots once into the tiny WinLux Converter, which mounts your Windows drive, formats `<distro>.img`, unpacks your official `.iso`, injects `winlux-loop` into the distro's initramfs, creates your Linux account, rewrites GRUB to Stage 2, sets UEFI `BootNext`, and **reboots straight into your real, 100% persistent Linux desktop**! *(Full conversion log is saved to `<InstallDir>\convert.log`.)*
+- **Every Boot After That:** Double-click **`Launch <Distro Name>`** to boot straight into Linux with all your files, apps, drivers, and updates preserved.
+- **Return to Windows:** Simply **reboot normally** inside Linux — Windows always remains your default OS.
 
 ### Step 5 — Uninstalling Cleanly
 
-1. Open WinLux and either scroll to **`Installed Ones`** at the bottom of the Homepage **or** open the **`Uninstall`** tab in the sidebar.
-2. Click **`Uninstall`** next to the distro you want to remove.
-3. Confirm **twice**:
-   - First click: **`Confirm Uninstall (1/2)?`**
-   - Second click: **`Final Confirm: Uninstall Now (2/2)`**
-4. WinLux cleanly removes the UEFI boot entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and `WinLux\<id>\` metadata folder without touching Windows *(for **Dedicated Whole Drive** installs, WinLux intentionally leaves the physical disk untouched rather than wiping it unexpectedly)*.
+1. Open WinLux and scroll to **`Installed Ones`** at the bottom of the Homepage **or** open the **`Uninstall`** tab.
+2. Click **`Uninstall`** next to the distro and confirm **twice** (`1/2` → `2/2`).
+3. WinLux removes the UEFI boot entry, `\EFI\WinLux-<id>\`, Desktop shortcut, and install directory cleanly without touching Windows.
 
 ---
 
-## Advanced & Power-User Workflows
-
-### ISO Boot Presets & Custom NTFS GRUB EFI
-
-In Step 1–2, WinLux auto-detects and generates UUID-anchored GRUB `loopback` entries for:
-- **`loopback.cfg` (Standard)** — preferred when `/boot/grub/loopback.cfg` exists inside the ISO.
-- **Ubuntu / Mint (Casper)** — `boot=casper iso-scan/filename=$iso_path`.
-- **Arch / CachyOS (`archiso`)** — `img_dev=/dev/disk/by-uuid/<UUID> img_loop=$iso_path`.
-- **Fedora (Dracut Live)** — `iso-scan/filename=$iso_path root=live:CDLABEL=<LABEL> rd.live.image`.
-- **Debian Live** — `boot=live findiso=$iso_path components`.
-
-You can manually override the detected preset in Step 2. If a stock ISO's built-in EFI loader lacks `ntfs` or `loopback` modules, expand **Optional: Custom NTFS GRUB EFI** in Step 1 and point it to a standalone NTFS-capable `winlux-grubx64.efi` (or place one beside `WinLux.exe` for automatic discovery).
-
-### Persistent Loop & Dedicated-Drive `.img.zst` Bundles
-
-- **Loop Image Mode:** Extracts `rootfs.img.zst` to `<Drive>:\WinLux\<id>\<id>.img` and expands it to your chosen size. On first boot, `winlux-firstboot.py` grows the `ext4`/`btrfs` filesystem online to fill the image.
-- **Dedicated Whole-Drive Mode:** Partitions the selected non-Windows disk as **GPT**:
-  - **Partition 1:** `512 MiB` FAT32 ESP (`\EFI\BOOT\BOOTX64.EFI` + `\EFI\WinLux-<id>\` — independently bootable from UEFI boot menu).
-  - **Partition 2:** NTFS data partition holding the `.iso` (in ISO mode), **or** raw Linux root partition written directly to `\\.\PhysicalDriveN` in 4 MiB sector-aligned chunks (in Bundle mode).
-- **Pre-Install Audit:** Use **Export Dry-Run JSON** on Step 3 to inspect the exact `winlux-<id>-dryrun.json` (`install.json` schema v2) before writing anything to disk.
-
-### Post-Install Script Execution Details
-
-- **Normalization & Staging:** Scripts are stripped of `\r` bytes and staged at `<InstallDir>\post-install\<filename>` (plus on the dedicated data partition in Dedicated Whole-Drive ISO mode) alongside `README.txt`.
-- **Bundle First-Boot Runner (`distro-builder/common/winlux-firstboot.py`):**
-  - Installs the script at `/usr/local/share/winlux/post-install/<filename>` (`0755`) and a wrapper at `/usr/local/bin/winlux-run-postinstall` (supports `--once`).
-  - Always creates **`~/Desktop/Run-Post-Install.desktop`** so you can re-run the script manually anytime.
-  - **Normal User mode (`run_as: "user"`):** Creates `/etc/xdg/autostart/winlux-postinstall.desktop` (launches `alacritty`, `konsole`, `gnome-terminal`, `xfce4-terminal`, or `xterm` once on first login; log: `~/.local/state/winlux/postinstall.log`).
-  - **Root mode (`run_as: "root"`):** Enables `winlux-postinstall.service` (`After=network-online.target`, guarded by `/var/lib/winlux/postinstall-done`; log: `/var/log/winlux-postinstall.log`).
-
-### Quick Troubleshooting
+## Troubleshooting
 
 | Issue | Likely Cause | Fix |
 | :--- | :--- | :--- |
-| Boot blocked / "Invalid signature" on startup | Secure Boot is still enabled | Enter UEFI/BIOS and set **Secure Boot → Disabled** (or use a signed MOK bundle) |
+| Boot blocked / "Invalid signature" on startup | Secure Boot is still enabled | Enter UEFI/BIOS and set **Secure Boot → Disabled** |
 | Linux mounts Windows drive read-only / refuses | Windows Fast Startup left NTFS dirty | Boot Windows → WinLux **Settings & Tools → Disable Fast Startup** (or `powercfg /h off`) and run `chkdsk C:` |
-| Stock `.iso` drops to `grub>` or can't see NTFS | Built-in ISO EFI loader lacks `ntfs`/`loopback` modules | Supply a standalone NTFS-capable `winlux-grubx64.efi` in Step 1 (**Optional: Custom NTFS GRUB EFI**) |
+| First-boot conversion hits an error | Unsupported/corrupt `.iso` or low disk space | Check `<InstallDir>\convert.log` on Windows for the exact message and verify the `.iso` checksum |
 | Desktop icon missing or broken | OneDrive moved Desktop or shortcut deleted | Open WinLux → **Installed Distros** → click **Desktop Icon** to recreate it |
 | Want to verify download integrity | Best practice before running elevated binary | Run `Get-FileHash -Algorithm SHA256 .\WinLux.exe` in PowerShell and compare to `SHA256SUMS.txt` |
 
 ---
 
-## Layout
+## Repository Layout
 
 ```text
-winlux/
-├── assets/icons/              # Multi-size Windows .ico + .png icons per distro
-├── catalog/distros.json       # Built-in distro catalog metadata
-├── distro-builder/
-│   ├── common/                # Generalized winlux-loop initramfs hook, first-boot & GRUB builder
-│   └── arch-cachyos/          # Reproducible Arch / CachyOS loop-image builder
-└── winlux-launcher/           # Native Rust (eframe/egui) GUI installer & dashboard
+WinLux/
+├── assets/                    # Multi-size Windows .ico + .png icons & screenshots
+├── catalog/distros.json       # Built-in distro catalog & upstream ISO download links
+├── converter-builder/         # Distro-neutral Alpine ISO-to-Persistent converter & QEMU UEFI E2E test
+├── distro-builder/            # Optional local .img.zst builder templates & winlux-loop hooks
+└── winlux-launcher/           # Native Rust (eframe/egui) Windows GUI installer & dashboard
 ```
 
-On Windows after installation:
+On Windows after installation (Persistent `.iso` mode):
 ```text
-C:\WinLux\<distro-id>\
-├── <distro-id>.iso (or .img)  # Bootable ISO image or persistent Linux root filesystem
-├── <distro-id>.ico            # Distro emblem used by the Desktop shortcut
-├── install.json               # Provisioning / ISO config
+D:\WinLux\<distro-id>\
+├── <distro-id>.img            # Persistent ext4/btrfs Linux root filesystem
+├── <distro-id>.ico            # Distro icon used by the Desktop shortcut
+├── converter\                 # Temporary Stage-1 converter kernel & initramfs (off ESP)
+├── convert.json               # Conversion config (password auto-scrubbed after first boot)
+├── convert-done.json          # Marker written once conversion completes
+├── convert.log                # Full log from first-boot conversion
 ├── winlux-meta.json           # Metadata read by WinLux Dashboard
 ├── boot-guid.txt              # Registered UEFI firmware boot entry GUID
-├── grub.cfg                   # Backup copy of generated GRUB config
+├── grub.cfg                   # Backup copy of Stage-2 persistent GRUB config
 └── Launch <Distro Name>.cmd   # One-shot reboot launcher script
 ```
 
-On the FAT32 EFI System Partition:
+On the FAT32 EFI System Partition (~7 MiB total):
 ```text
 \EFI\WinLux-<distro-id>\
-├── grubx64.efi                # Standalone GRUB UEFI loader
-└── grub.cfg                   # UUID-anchored loop/ISO boot configuration
+├── grubx64.efi                # Standalone NTFS/ext4/btrfs/loopback GRUB UEFI loader
+└── grub.cfg                   # Stage-1 converter entry -> auto-updated to Stage-2 persistent entry
 ```
 
 ---
 
 ## Supported Distros (Catalog)
 
-| Distro | Family | Default Desktop | ISO Preset | Min / Rec Size (Loop) |
+| Distro | Family | Default Desktop | Local ISO Conversion Layout | Min / Rec Size |
 | :--- | :--- | :--- | :--- | :--- |
-| **CachyOS** | Arch | KDE Plasma / Minimal | `archiso` / `loopback.cfg` | 16 / 32 GiB |
-| **Ubuntu 24.04 LTS** | Debian | GNOME | Casper / `loopback.cfg` | 16 / 32 GiB |
-| **Fedora Workstation** | Fedora | GNOME | Dracut Live | 16 / 32 GiB |
-| **Arch Linux** | Arch | Minimal / Custom | `archiso` | 12 / 24 GiB |
-| **Debian 12 Bookworm** | Debian | GNOME / Xfce | Debian Live | 12 / 24 GiB |
-| **Linux Mint** | Debian | Cinnamon | Casper / `loopback.cfg` | 16 / 32 GiB |
-| **Custom Linux Image** | Custom | User-Defined | Auto / Any preset | 12 / 32 GiB |
+| **CachyOS** | Arch | KDE Plasma | `arch/x86_64/airootfs.sfs` (`mkinitcpio`) | 16 / 32 GiB |
+| **Ubuntu 24.04 LTS** | Debian | GNOME | `casper/minimal*.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
+| **Fedora Workstation** | Fedora | GNOME | `LiveOS/squashfs.img` → `rootfs.img` (`dracut`) | 16 / 32 GiB |
+| **Nobara Linux** | Fedora | KDE Plasma | `LiveOS/squashfs.img` → `rootfs.img` (`dracut`) | 16 / 32 GiB |
+| **Arch Linux** | Arch | Minimal / Custom | `arch/x86_64/airootfs.sfs` (`mkinitcpio`) | 16 / 24 GiB |
+| **Debian 12/13** | Debian | GNOME / Xfce | `live/filesystem.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
+| **Linux Mint** | Debian | Cinnamon | `casper/filesystem.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
+| **Bazzite** | Fedora / OCI | KDE / GNOME | *Installer ISO uses ostree/bootc; local `.img.zst` builder in `distro-builder/bazzite/`* | 20 / 40 GiB |
+| **Custom Linux `.iso`** | Custom | User-Defined | Auto-detects squashfs (`mkinitcpio` / `initramfs-tools` / `dracut`) | 16 / 32 GiB |
 
 ---
 
-## Building the Launcher
+## Building From Source
 
 ```bash
 cd winlux-launcher
@@ -202,20 +160,10 @@ cargo test
 cargo build --release
 ```
 
-Cross-compiling for Windows (from Linux with `x86_64-pc-windows-msvc` or MinGW):
+Converter image & automated 2-boot QEMU OVMF UEFI end-to-end test (Linux root):
 ```bash
-cargo build --release --target x86_64-pc-windows-msvc
-```
-
----
-
-## Building a Loop-Ready Distro Bundle
-
-See [distro-builder/README.md](distro-builder/README.md) for the universal bundle specification and builder usage:
-
-```bash
-cd distro-builder/arch-cachyos
-./build-distro.sh --distro cachyos --desktop kde --size-gib 14 --dry-run
+sudo ./converter-builder/build-converter.sh ./out-converter
+sudo ./converter-builder/test-converter-qemu.sh ./out-converter
 ```
 
 ---
@@ -224,20 +172,21 @@ cd distro-builder/arch-cachyos
 
 - Disable **Windows Fast Startup** (`Settings & Tools → Disable Fast Startup`, or `powercfg /h off`) before mounting NTFS read-write from Linux.
 - Turn **Secure Boot OFF** in your UEFI/BIOS before booting stock `.iso` images or unsigned GRUB loaders.
-- Avoid enabling BitLocker on the drive hosting loop/ISO images (or disable it first). Ensure the drive is fully decrypted before booting Linux.
+- Keep BitLocker disabled/decrypted on the drive hosting loop/ISO images.
 - WinLux never alters your Windows boot manager default — it always appends entries with `/addlast` and uses one-shot `bootsequence` for launches.
 
 ## Credits & Inspiration
 
 - **Wubi** & **[wubiuefi](https://github.com/hakuna-m/wubiuefi)** — original inspiration for zero-partitioning, loop-image Linux-on-Windows installs.
 - **[GNU GRUB 2](https://www.gnu.org/software/grub/)** — UEFI NTFS and `loopback` ISO / loop-image booting.
+- **[Alpine Linux](https://alpinelinux.org/)** — minimal open-source base for the distro-neutral `winlux-converter` boot environment.
 - **Linux Kernel (`ntfs3`) & Live-Boot Ecosystems** — native in-kernel `ntfs3` support and upstream live-boot standards (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live).
 - **Open-Source Rust Crates** — [egui / eframe](https://github.com/emilk/egui), [rfd](https://github.com/PolyMeilex/rfd), [serde](https://serde.rs/), and [zstd](https://github.com/facebook/zstd).
 
 ## Legal, Licensing & Trademarks
 
-- **No Affiliation / Trademark Notice:** WinLux is an independent open-source project and is **not** affiliated with, sponsored by, or endorsed by Microsoft, Canonical (Ubuntu), Red Hat / Fedora Project, Arch Linux, CachyOS, Nobara Project, Universal Blue / Bazzite, Debian, Linux Mint, or any other operating system or distribution. All product names, trademarks, and logos belong to their respective owners and are used solely for identification and compatibility purposes.
-- **No Hosted Third-Party Distros:** WinLux does **not** host or redistribute prebuilt desktop Linux distributions. You always download your own official `.iso` directly from the distribution's upstream website, and WinLux converts it locally on your own computer using a tiny (~50 MB) open-source Alpine Linux converter image (`converter-builder/`).
+- **No Affiliation / Trademark Notice:** WinLux is an independent open-source project and is **not** affiliated with, sponsored by, or endorsed by Microsoft, Canonical (Ubuntu), Red Hat / Fedora Project, Arch Linux, CachyOS, Nobara Project, Universal Blue / Bazzite, Debian, Linux Mint, Alpine Linux, or any other operating system or distribution. All product names, trademarks, and logos belong to their respective owners and are used solely for identification and compatibility purposes.
+- **No Hosted Third-Party Distros:** WinLux does **not** host or redistribute prebuilt desktop Linux distributions. You always download your own official `.iso` directly from the distribution's upstream website, and WinLux converts it locally on your own computer using a tiny (~74 MiB) open-source Alpine Linux converter image (`converter-builder/`).
 - **Upstream Open-Source Licenses:** All software packages inside any user-converted image or locally built bundle remain governed by their respective upstream open-source licenses (GPLv2/v3, LGPL, MIT, Apache-2.0, BSD, etc.).
 - **No Warranty:** WinLux and its scripts are provided **"AS IS"** without warranty of any kind, express or implied, under the MIT License.
 
