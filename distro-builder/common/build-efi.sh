@@ -28,10 +28,19 @@ if [[ -z "$GRUB_MK" ]]; then
   exit 127
 fi
 
+WANTED_MODS="part_gpt part_msdos fat exfat ntfs ntfscomp ext2 btrfs iso9660 loopback search search_fs_uuid search_fs_file search_label probe linux normal configfile efi_gop font gfxterm all_video gzio xzio lzopio chain echo test"
+MOD_DIR="/usr/lib/grub/x86_64-efi"
+MODULES=""
+for m in $WANTED_MODS; do
+  if [[ ! -d "$MOD_DIR" || -f "$MOD_DIR/${m}.mod" ]]; then
+    MODULES="${MODULES:+$MODULES }$m"
+  fi
+done
+
 "$GRUB_MK" \
   --format=x86_64-efi \
   --output="$OUT_DIR/winlux-grubx64.efi" \
-  --modules="part_gpt part_msdos fat exfat ntfs ntfscomp ext2 btrfs iso9660 loopback search search_fs_uuid search_fs_file search_label probe linux normal configfile efi_gop efi_uga font gfxterm all_video gzio xzio lzopio chain echo test" \
+  --modules="$MODULES" \
   "boot/grub/grub.cfg=$TMP_CFG"
 
 echo "Built standalone GRUB EFI loader: $OUT_DIR/winlux-grubx64.efi"
