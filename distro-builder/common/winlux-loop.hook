@@ -105,5 +105,8 @@ run_hook() {
 run_latehook() {
     [ -d /winlux_host ] && mountpoint -q /winlux_host || return 0
     mkdir -p /new_root/mnt/host
-    mount --move /winlux_host /new_root/mnt/host 2>/dev/null || true
+    mount --make-private / 2>/dev/null || true
+    mount --move /winlux_host /new_root/mnt/host 2>/dev/null \
+        || mount --rbind /winlux_host /new_root/mnt/host 2>/dev/null \
+        || true
 }

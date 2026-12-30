@@ -472,7 +472,7 @@ if [ -x /mnt/target/usr/bin/mkinitcpio ] || [ -x /mnt/target/sbin/mkinitcpio ]; 
     fi
   ' >> "$LOG_FILE" 2>&1 || true
 
-  BUILT_INITRD="$(find /mnt/target/boot -maxdepth 1 -type f -size +1M -name 'initramfs-*.img' ! -name '*-fallback.img' 2>/dev/null | head -n1 || true)"
+  BUILT_INITRD="$(find /mnt/target/boot -maxdepth 1 -type f -size +1024k -name 'initramfs-*.img' ! -name '*-fallback.img' 2>/dev/null | head -n1 || true)"
   if [ -z "$BUILT_INITRD" ] && [ -n "$KVER" ]; then
     log "  Generating explicit mkinitcpio image for ${KVER}..."
     chroot /mnt/target mkinitcpio -k "$KVER" -g "/boot/initramfs-${KVER}.img" >> "$LOG_FILE" 2>&1 \
@@ -651,6 +651,59 @@ KERNEL_BOOT="/boot/$(basename "$FINAL_KERNEL")"
 INITRD_BOOT="/boot/$(basename "$FINAL_INITRD")"
 log "  Final boot files: kernel=${KERNEL_BOOT}, initrd=${INITRD_BOOT}"
 
+# Stage kernel & initramfs as small contiguous files in ${INSTALL_DIR}/boot/ so Stage-2 GRUB
+# never has to loopback-mount a huge sparse NTFS .img file (avoids GRUB ntfs/ext2/btrfs bugs).
+INSTALL_REL="${INSTALL_DIR#/mnt/host}"
+mkdir -p "${INSTALL_DIR}/boot"
+cp -fL "$FINAL_KERNEL" "${INSTALL_DIR}/boot/vmlinuz" || fail_and_halt "Failed copying kernel to ${INSTALL_DIR}/boot/vmlinuz"
+cp -fL "$FINAL_INITRD" "${INSTALL_DIR}/boot/initramfs.img" || fail_and_halt "Failed copying initramfs to ${INSTALL_DIR}/boot/initramfs.img"
+BOOT_KERNEL_REL="${INSTALL_REL}/boot/vmlinuz"
+BOOT_INITRD_REL="${INSTALL_REL}/boot/initramfs.img"
+log "  Staged Stage-2 boot files on host: ${BOOT_KERNEL_REL} & ${BOOT_INITRD_REL}"
+
+# Install automatic kernel-update sync helper so future pacman/apt/dnf kernel updates keep
+# ${INSTALL_DIR}/boot/vmlinuz & initramfs.img in sync with /boot inside Linux.
+mkdir -p /mnt/target/usr/local/sbin
+cat > /mnt/target/usr/local/sbin/winlux-sync-boot <<SYNC_EOF
+#!/bin/sh
+HOST_BOOT="/mnt/host${INSTALL_REL}/boot"
+[ -d "\$HOST_BOOT" ] || exit 0
+K="\$(find /boot -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
+I="\$(find /boot -maxdepth 1 -type f \\( -name 'initramfs-*.img' -o -name 'initrd.img*' \\) ! -name '*-fallback.img' 2>/dev/null | sort -V | tail -n1 || true)"
+[ -n "\$K" ] && cp -fL "\$K" "\$HOST_BOOT/vmlinuz" 2>/dev/null || true
+[ -n "\$I" ] && cp -fL "\$I" "\$HOST_BOOT/initramfs.img" 2>/dev/null || true
+sync
+exit 0
+SYNC_EOF
+chmod 755 /mnt/target/usr/local/sbin/winlux-sync-boot
+
+# Wire sync helper into Arch pacman hooks, Debian/Ubuntu kernel+initramfs hooks, and Fedora kernel-install
+if [ -d /mnt/target/etc/pacman.d ] || [ -x /mnt/target/usr/bin/pacman ]; then
+  mkdir -p /mnt/target/etc/pacman.d/hooks
+  cat > /mnt/target/etc/pacman.d/hooks/99-winlux-sync-boot.hook <<'PAC_EOF'
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = boot/initramfs*.img
+
+[Action]
+Description = Syncing updated kernel and initramfs to WinLux host boot folder...
+When = PostTransaction
+Exec = /usr/local/sbin/winlux-sync-boot
+PAC_EOF
+fi
+if [ -d /mnt/target/etc/kernel ]; then
+  mkdir -p /mnt/target/etc/kernel/postinst.d /mnt/target/etc/kernel/install.d
+  ln -sf /usr/local/sbin/winlux-sync-boot /mnt/target/etc/kernel/postinst.d/99-winlux-sync-boot
+  ln -sf /usr/local/sbin/winlux-sync-boot /mnt/target/etc/kernel/install.d/99-winlux-sync-boot.install
+fi
+if [ -d /mnt/target/etc/initramfs-tools ]; then
+  mkdir -p /mnt/target/etc/initramfs/post-update.d
+  ln -sf /usr/local/sbin/winlux-sync-boot /mnt/target/etc/initramfs/post-update.d/99-winlux-sync-boot
+fi
+
 # Unmount target chroot & loop image cleanly before updating ESP
 _cleanup_mounts
 
@@ -678,6 +731,13 @@ set timeout=3
 set default=0
 
 menuentry "WinLux - ${DISTRO_NAME} (Persistent)" {
+  search --no-floppy --fs-uuid --set=host ${HOST_UUID}
+  if [ -z "\$host" ]; then search --no-floppy --file --set=host "${BOOT_KERNEL_REL}"; fi
+  linux "(\$host)${BOOT_KERNEL_REL}" root=UUID=${ROOT_UUID} ${ROOTFLAGS_OPT} winlux_host_uuid=${HOST_UUID} winlux_loop=${LOOP_ARG} winlux_root_fs=${ROOT_FS}${SELINUX_OPT}${EXTRA_CMDLINE} rw quiet
+  initrd "(\$host)${BOOT_INITRD_REL}"
+}
+
+menuentry "WinLux - ${DISTRO_NAME} (Loopback Fallback)" {
   search --no-floppy --fs-uuid --set=host ${HOST_UUID}
   if [ -z "\$host" ]; then search --no-floppy --file --set=host "${LOOP_REL}"; fi
   loopback loop0 "(\$host)${LOOP_REL}"
