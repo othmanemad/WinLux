@@ -58,6 +58,8 @@ podman export "$CID" | tar -xpf - -C "$WORK_MNT"
 podman rm -f "$CID"
 CID=""
 
+# In ostree/Bazzite OCI images /usr/local is a symlink to ../var/usrlocal
+mkdir -p "$WORK_MNT/var/usrlocal/bin"
 install -Dm755 "$FEDORA_MOD_DIR/module-setup.sh"      "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/module-setup.sh"
 install -Dm755 "$FEDORA_MOD_DIR/winlux-loop-mount.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/winlux-loop-mount.sh"
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py"      "$WORK_MNT/usr/local/bin/winlux-firstboot"
@@ -81,7 +83,8 @@ INITRD="/boot/initramfs-${KVER}.img"
 
 umount -l "$WORK_MNT/sys" "$WORK_MNT/proc" "$WORK_MNT/dev" || true
 sync
-umount -R "$WORK_MNT"
+sleep 1
+umount -R "$WORK_MNT" || umount -R -l "$WORK_MNT" || true
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
 

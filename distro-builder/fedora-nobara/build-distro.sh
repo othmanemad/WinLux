@@ -62,13 +62,13 @@ else
   BASE_PKGS+=(plasma-desktop sddm konsole dolphin pipewire wireplumber)
 fi
 
-dnf -y --installroot="$WORK_MNT" --releasever=41 --setopt=install_weak_deps=False install "${BASE_PKGS[@]}"
+dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 --setopt=install_weak_deps=False install "${BASE_PKGS[@]}"
 
 if [[ "$DISTRO" == "nobara" ]]; then
   # Install Nobara repos & gaming kernel if reachable
-  dnf -y --installroot="$WORK_MNT" --releasever=41 install \
+  dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 install \
     "https://nobara-project.org/nobara-repos-41-1.noarch.rpm" || true
-  dnf -y --installroot="$WORK_MNT" --releasever=41 upgrade --refresh || true
+  dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 upgrade --refresh || true
 fi
 
 install -Dm755 "$SCRIPT_DIR/95winlux-loop/module-setup.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/module-setup.sh"
@@ -98,7 +98,8 @@ INITRD="/boot/initramfs-${KVER}.img"
 
 umount -l "$WORK_MNT/sys" "$WORK_MNT/proc" "$WORK_MNT/dev" || true
 sync
-umount -R "$WORK_MNT"
+sleep 1
+umount -R "$WORK_MNT" || umount -R -l "$WORK_MNT" || true
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
 

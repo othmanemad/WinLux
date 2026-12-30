@@ -113,7 +113,7 @@ enable_cachyos_repos() {
 Include = /etc/pacman.d/cachyos-mirrorlist
 REPO_EOF
     if [[ ! -f /etc/pacman.d/cachyos-mirrorlist ]]; then
-      echo 'Server = https://mirror.cachyos.org/repo/$arch/$repo' > /etc/pacman.d/cachyos-mirrorlist
+      echo 'Server = https://mirror.cachyos.org/repo/x86_64/$repo' > /etc/pacman.d/cachyos-mirrorlist
     fi
   fi
   pacman -Sy --noconfirm
@@ -178,10 +178,12 @@ arch-chroot "$WORK_MNT" bash -euo pipefail -c '
   fi
   mkinitcpio -P
   pacman -Scc --noconfirm || true
+  gpgconf --kill all || true
 '
 
 sync
-umount -R "$WORK_MNT"
+sleep 1
+umount -R "$WORK_MNT" || umount -R -l "$WORK_MNT" || true
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
 
