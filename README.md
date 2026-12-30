@@ -10,17 +10,27 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ## Screenshots
 
-| Dashboard & Installed Ones | Install Distro Wizard |
+| Dashboard & Installed Ones | Distro Catalog (`CachyOS Recommended`) |
 | :---: | :---: |
-| ![WinLux Dashboard and Installed Ones](assets/screenshots/dashboard.png) | ![WinLux Install Distro Wizard](assets/screenshots/install.png) |
-| **Two-Step Confirmed Uninstall** | **Settings & Tools** |
-| ![WinLux Two-Step Confirmed Uninstall](assets/screenshots/uninstall.png) | ![WinLux Settings and Tools](assets/screenshots/settings.png) |
+| ![WinLux Dashboard and Installed Ones](assets/screenshots/dashboard.png) | ![WinLux Distro Catalog](assets/screenshots/install.png) |
+| **Persistent ISO & Local Converter** | **Storage Size Slider & Linux Account** |
+| ![WinLux Persistent ISO and Converter](assets/screenshots/converter.png) | ![WinLux Storage and Account Configuration](assets/screenshots/configure.png) |
+| **Review & Pre-flight Checklist** | **Two-Step Confirmed Uninstall** |
+| ![WinLux Review and Pre-flight Checklist](assets/screenshots/review.png) | ![WinLux Two-Step Confirmed Uninstall](assets/screenshots/uninstall.png) |
+
+<details>
+<summary><strong>More Screenshots: Settings, System Health & Built-in FAQ</strong></summary>
+<br />
+
+![WinLux Settings, System Health and FAQ](assets/screenshots/settings.png)
+
+</details>
 
 ---
 
 ## Features
 
-- **Local Official `.iso` → Persistent Loop Converter (v0.13.0):** Bring any official Linux `.iso` directly from its upstream website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Debian, Arch, EndeavourOS, etc.). WinLux uses one tiny (~74 MiB) distro-neutral, open-source Alpine Linux converter image (`converter-builder/`) locally on your PC to unpack the official `.iso` into a writable `ext4`/`btrfs` loop disk (`<Drive>:\WinLux\<id>\<id>.img`). You keep **100% of the distro's real desktop, drivers, Wi-Fi, Bluetooth, audio, and apps**, and all files, installed software, and system updates save permanently across reboots — with **zero** third-party distro hosting or trademark gray areas.
+- **Local Official `.iso` → Persistent Loop Converter (v0.14.0):** Bring any official Linux `.iso` directly from its upstream website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Debian, Arch, EndeavourOS, etc.). **Tested on real bare-metal hardware with CachyOS** (all components including GPU detected and working out of the box) and verified across all 3 Linux initramfs families (`mkinitcpio`, `initramfs-tools`, `dracut`) in automated 2-boot QEMU OVMF UEFI CI. WinLux uses one tiny (~74 MiB) distro-neutral, open-source Alpine Linux converter image (`converter-builder/`) locally on your PC to unpack the official `.iso` into a writable `ext4`/`btrfs` loop disk (`<Drive>:\WinLux\<id>\<id>.img`). You keep **100% of the distro's real desktop, drivers, Wi-Fi, Bluetooth, audio, and apps**, and all files, installed software, and system updates save permanently across reboots — with **zero** third-party distro hosting or trademark gray areas.
 - **Automated Account Setup, Desktop Auto-Login & SELinux Handling:** Set your Linux **Username**, **Password** (automatically scrubbed from `convert.json` immediately after first boot), **Hostname**, **Timezone**, **Keymap**, and **Auto-login** (SDDM, GDM/GDM3, LightDM) right inside WinLux. Automatically disables SELinux on unlabeled Fedora/Nobara loop images so they boot cleanly.
 - **Quick Live Test (`.iso`) Mode:** Want to test hardware compatibility before installing? Boot any official `.iso` directly in RAM as a temporary live session with zero conversion.
 - **Intuitive Live Converter Downloader & CDN-Direct Updater:** Real-time streaming progress bar with byte counter (`Downloaded / Total`), transfer speed (`MB/s`), smoothed **ETA**, 3-stage pipeline indicator, one-click **Cancel**, and a fast CDN-direct self-updater with no GitHub REST API rate limits.
@@ -41,7 +51,7 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 
 ### Before You Start (Checklist)
 
-1. **Download WinLux:** Grab **`WinLux.exe`** (or **`WinLux-vX.Y.Z-win64.zip`**) from the [latest GitHub Release](https://github.com/pittyright-sudo/WinLux/releases/latest).
+1. **Download WinLux:** Grab **`WinLux.exe`** (or **`WinLux-latest-win64.zip`**) from the [latest GitHub Release](https://github.com/pittyright-sudo/WinLux/releases/latest).
    - *Optional integrity check (PowerShell):* compare `Get-FileHash -Algorithm SHA256 .\WinLux.exe` against `SHA256SUMS.txt` from the same release.
 2. **Download an official Linux `.iso`:** Download an official `.iso` directly from your chosen distro's website (CachyOS, Ubuntu, Linux Mint, Fedora, Nobara, Arch Linux, Debian, etc.) — WinLux also provides a direct link to each distro's official download page inside Step 1.
 3. **Disable Windows Fast Startup:**
@@ -56,7 +66,7 @@ Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly 
 2. Click **Install Distro** (or **+ Install Distro**).
 3. Use the search bar or family pills (**All**, **Arch**, **Debian**, **Fedora**, **Custom**) and pick your distro.
 4. Under **Installation Source**:
-   - **Persistent Install from `.iso` (Recommended — Default):** Click **Browse .iso** and select your downloaded official `.iso`. WinLux will automatically download & SHA-256-verify the one-time ~74 MiB open-source Alpine converter image (or click **Pre-download Converter** now to cache it upfront with live progress, speed & ETA).
+   - **Persistent Install from `.iso` (Recommended — Default):** Click **Browse .iso** to select your downloaded official `.iso`, then click **`Download Converter`** (required once — downloads & SHA-256-verifies the ~74 MiB open-source Alpine converter image with live progress, speed & ETA, reused for every distro).
    - **Quick Live Test (`.iso`):** Select this only if you want a temporary RAM live session without converting.
    - **Local Bundle (`.img.zst`):** Advanced option if you built your own `.img.zst` locally with `distro-builder/`.
 5. Once the source badges turn green (**`Source ready to configure`**), click **Next: Storage & Options >**.
@@ -140,7 +150,7 @@ On the FAT32 EFI System Partition (~7 MiB total):
 
 | Distro | Family | Default Desktop | Local ISO Conversion Layout | Min / Rec Size |
 | :--- | :--- | :--- | :--- | :--- |
-| **CachyOS** | Arch | KDE Plasma | `arch/x86_64/airootfs.sfs` (`mkinitcpio`) | 16 / 32 GiB |
+| **CachyOS** *(Recommended)* | Arch | KDE Plasma | `arch/x86_64/airootfs.sfs` (`mkinitcpio`) | 16 / 32 GiB |
 | **Ubuntu 24.04 LTS** | Debian | GNOME | `casper/minimal*.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
 | **Fedora Workstation** | Fedora | GNOME | `LiveOS/squashfs.img` → `rootfs.img` (`dracut`) | 16 / 32 GiB |
 | **Nobara Linux** | Fedora | KDE Plasma | `LiveOS/squashfs.img` → `rootfs.img` (`dracut`) | 16 / 32 GiB |
