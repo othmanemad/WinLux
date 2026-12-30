@@ -2,6 +2,8 @@
 
 **Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI)**
 
+**UPDATE: Currently only Cachy OS is fully tested.**
+
 WinLux lets you install and boot full, **100% persistent** Linux distributions directly from your Windows PC using **any official Linux `.iso`** downloaded straight from its upstream website — with **zero repartitioning**, **zero hosted third-party distro images**, and a dedicated **Windows Desktop icon** for each distro.
 
 Double-click a distro's Desktop icon to perform a one-shot UEFI reboot directly into Linux (`bcdedit /set {fwbootmgr} bootsequence {GUID}`). Windows always stays your default OS, so a normal reboot returns straight to Windows.
