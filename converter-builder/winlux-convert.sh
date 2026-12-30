@@ -307,7 +307,8 @@ if [ "$UNPACKED" = "0" ] && [ -f /mnt/iso/casper/minimal.squashfs ]; then
   if [ -f /mnt/iso/casper/minimal.standard.en.squashfs ]; then
     unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.en.squashfs || true
   fi
-  if [ -z "$(ls /mnt/target/lib/modules /mnt/target/usr/lib/modules 2>/dev/null)" ] && [ -f /mnt/iso/casper/minimal.standard.live.squashfs ]; then
+  MOD_DIRS="$(find /mnt/target/lib/modules /mnt/target/usr/lib/modules -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)"
+  if [ -z "$MOD_DIRS" ] && [ -f /mnt/iso/casper/minimal.standard.live.squashfs ]; then
     log "  Extracting kernel/modules layer from minimal.standard.live.squashfs..."
     unsquashfs -f -d /mnt/target /mnt/iso/casper/minimal.standard.live.squashfs || true
   fi
@@ -395,10 +396,18 @@ if [ -z "$EXISTING_VMLINUZ" ]; then
 fi
 
 # Strip live-CD installer autostart & live-only configs (without breaking SDDM themes)
-for pat in calamares ubiquity anaconda liveinst ubuntu-desktop-installer cachyos-live; do
+for pat in calamares ubiquity anaconda liveinst ubuntu-desktop-installer ubuntu-desktop-bootstrap cachyos-live; do
   rm -f /mnt/target/etc/xdg/autostart/*${pat}*.desktop 2>/dev/null || true
   rm -f /mnt/target/home/*/Desktop/*${pat}*.desktop 2>/dev/null || true
 done
+# Mask Fedora/Nobara live-CD runtime services so they never reset user/GDM/SDDM back to liveuser
+mkdir -p /mnt/target/etc/systemd/system
+for lsvc in livesys.service livesys-late.service anaconda.service anaconda-direct.service anaconda-nm-config.service; do
+  if [ -e "/mnt/target/usr/lib/systemd/system/${lsvc}" ] || [ -e "/mnt/target/etc/systemd/system/${lsvc}" ] || [ -e "/mnt/target/etc/init.d/${lsvc%.service}" ]; then
+    ln -sf /dev/null "/mnt/target/etc/systemd/system/${lsvc}"
+  fi
+done
+rm -f /mnt/target/etc/init.d/livesys /mnt/target/etc/init.d/livesys-late 2>/dev/null || true
 rm -f /mnt/target/etc/mkinitcpio.conf.d/*archiso*.conf 2>/dev/null || true
 for f in /mnt/target/etc/mkinitcpio.conf.d/*.conf; do
   [ -f "$f" ] || continue

@@ -157,7 +157,6 @@ On the FAT32 EFI System Partition (~7 MiB total):
 | **Arch Linux** | Arch | Minimal / Custom | `arch/x86_64/airootfs.sfs` (`mkinitcpio`) | 16 / 24 GiB |
 | **Debian 12/13** | Debian | GNOME / Xfce | `live/filesystem.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
 | **Linux Mint** | Debian | Cinnamon | `casper/filesystem.squashfs` (`initramfs-tools`) | 16 / 32 GiB |
-| **Bazzite** | Fedora / OCI | KDE / GNOME | *Installer ISO uses ostree/bootc; local `.img.zst` builder in `distro-builder/bazzite/`* | 20 / 40 GiB |
 | **Custom Linux `.iso`** | Custom | User-Defined | Auto-detects squashfs (`mkinitcpio` / `initramfs-tools` / `dracut`) | 16 / 32 GiB |
 
 ---
@@ -195,7 +194,7 @@ sudo ./converter-builder/test-converter-qemu.sh ./out-converter
 
 ## Legal, Licensing & Trademarks
 
-- **No Affiliation / Trademark Notice:** WinLux is an independent open-source project and is **not** affiliated with, sponsored by, or endorsed by Microsoft, Canonical (Ubuntu), Red Hat / Fedora Project, Arch Linux, CachyOS, Nobara Project, Universal Blue / Bazzite, Debian, Linux Mint, Alpine Linux, or any other operating system or distribution. All product names, trademarks, and logos belong to their respective owners and are used solely for identification and compatibility purposes.
+- **No Affiliation / Trademark Notice:** WinLux is an independent open-source project and is **not** affiliated with, sponsored by, or endorsed by Microsoft, Canonical (Ubuntu), Red Hat / Fedora Project, Arch Linux, CachyOS, Nobara Project, Debian, Linux Mint, Alpine Linux, or any other operating system or distribution. All product names, trademarks, and logos belong to their respective owners and are used solely for identification and compatibility purposes.
 - **No Hosted Third-Party Distros:** WinLux does **not** host or redistribute prebuilt desktop Linux distributions. You always download your own official `.iso` directly from the distribution's upstream website, and WinLux converts it locally on your own computer using a tiny (~74 MiB) open-source Alpine Linux converter image (`converter-builder/`).
 - **Upstream Open-Source Licenses:** All software packages inside any user-converted image or locally built bundle remain governed by their respective upstream open-source licenses (GPLv2/v3, LGPL, MIT, Apache-2.0, BSD, etc.).
 - **No Warranty:** WinLux and its scripts are provided **"AS IS"** without warranty of any kind, express or implied, under the MIT License.

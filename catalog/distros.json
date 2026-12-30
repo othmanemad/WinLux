@@ -61,21 +61,6 @@
     "notes": "Pre-tuned for gaming with patched kernel, Mesa, and multimedia codecs. Pick an official Nobara .iso in Persistent Install mode (or Quick Live Test)."
   },
   {
-    "id": "bazzite",
-    "name": "Bazzite",
-    "tagline": "SteamOS-inspired Fedora gaming desktop with controller-ready setup",
-    "family": "fedora",
-    "desktop": "KDE / Gaming Mode",
-    "accent_rgb": [139, 92, 246],
-    "min_gib": 20,
-    "recommended_gib": 40,
-    "icon_file": "bazzite.ico",
-    "default_hostname": "winlux-bazzite",
-    "secure_boot_supported": true,
-    "download_url": "https://bazzite.gg",
-    "notes": "Gaming-focused desktop built on Fedora/Universal Blue. Bazzite's installer ISO uses ostree/bootc; for a persistent loop install, build locally with distro-builder/bazzite/build-distro.sh and import via Local Bundle."
-  },
-  {
     "id": "arch",
     "name": "Arch Linux",
     "tagline": "Lightweight rolling-release base built to your exact spec",

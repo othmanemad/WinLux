@@ -117,7 +117,20 @@ APT_EOF
     '
     umount -l "$WORK/rootfs/sys" "$WORK/rootfs/proc" "$WORK/rootfs/dev" || true
     install_boot2_verify_hook "$WORK/rootfs"
-    mksquashfs "$WORK/rootfs" "$WORK/iso_stage/casper/filesystem.squashfs" -comp zstd -Xcompression-level 3 -noappend
+    # Split into Ubuntu 24.04's real layered casper layout (minimal.squashfs with empty modules dir
+    # + minimal.standard.live.squashfs containing the kernel & /usr/lib/modules) so CI verifies
+    # real Ubuntu 24.04 Desktop ISO kernel-layer extraction!
+    mkdir -p "$WORK/ubuntu_live_layer/boot" "$WORK/ubuntu_live_layer/usr/lib/modules"
+    cp -a "$WORK/rootfs/boot/"vmlinuz* "$WORK/ubuntu_live_layer/boot/" 2>/dev/null || true
+    if [[ -d "$WORK/rootfs/usr/lib/modules" ]] && [[ -n "$(ls -A "$WORK/rootfs/usr/lib/modules" 2>/dev/null)" ]]; then
+      mv "$WORK/rootfs/usr/lib/modules/"* "$WORK/ubuntu_live_layer/usr/lib/modules/"
+    elif [[ -d "$WORK/rootfs/lib/modules" ]] && [[ -n "$(ls -A "$WORK/rootfs/lib/modules" 2>/dev/null)" ]]; then
+      mkdir -p "$WORK/ubuntu_live_layer/lib/modules"
+      mv "$WORK/rootfs/lib/modules/"* "$WORK/ubuntu_live_layer/lib/modules/"
+    fi
+    rm -f "$WORK/rootfs/boot/"vmlinuz* "$WORK/rootfs/boot/"initrd* 2>/dev/null || true
+    mksquashfs "$WORK/rootfs" "$WORK/iso_stage/casper/minimal.squashfs" -comp zstd -Xcompression-level 3 -noappend
+    mksquashfs "$WORK/ubuntu_live_layer" "$WORK/iso_stage/casper/minimal.standard.live.squashfs" -comp zstd -Xcompression-level 3 -noappend
     xorriso -as mkisofs -o "$WORK/test.iso" -V "WINLUX_UBUNTU_ISO" "$WORK/iso_stage"
     ;;
 
@@ -159,9 +172,12 @@ APT_EOF
         kernel-core kernel-modules kernel-modules-extra \
         dracut systemd sudo passwd shadow-utils util-linux kmod e2fsprogs ntfs-3g
       dnf clean all
-      # Simulate Fedora live ISO with SELinux enforcing and kernel only in /lib/modules/<kver>/vmlinuz
-      mkdir -p /etc/selinux
+      # Simulate Fedora live ISO with SELinux enforcing, livesys.service, and kernel only in /lib/modules/<kver>/vmlinuz
+      mkdir -p /etc/selinux /etc/init.d /usr/lib/systemd/system
       printf "SELINUX=enforcing\nSELINUXTYPE=targeted\n" > /etc/selinux/config
+      printf "#!/bin/sh\nexit 0\n" > /etc/init.d/livesys
+      chmod 755 /etc/init.d/livesys
+      printf "[Unit]\nDescription=Mock Fedora livesys\n[Service]\nType=oneshot\nExecStart=/bin/true\n" > /usr/lib/systemd/system/livesys.service
       rm -f /boot/vmlinuz-* /boot/initramfs-* 2>/dev/null || true
     '
     docker export "$DOCKER_CID" | tar -x -C "$WORK/rootfs"
@@ -339,6 +355,10 @@ fi
 if [[ "$DISTRO_FAMILY" = "fedora" ]]; then
   grep -q '^SELINUX=disabled$' "$WORK/mnt_verify/etc/selinux/config" \
     || { echo "ERROR: SELINUX=disabled not set on Fedora!"; exit 1; }
+  [[ -L "$WORK/mnt_verify/etc/systemd/system/livesys.service" ]] \
+    || { echo "ERROR: livesys.service was not masked on Fedora!"; exit 1; }
+  [[ ! -f "$WORK/mnt_verify/etc/init.d/livesys" ]] \
+    || { echo "ERROR: /etc/init.d/livesys was not removed on Fedora!"; exit 1; }
 fi
 
 echo "============================================================"

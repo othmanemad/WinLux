@@ -23,7 +23,6 @@ Use the scripts in `distro-builder/` below only if you want to build custom `.im
   - **Arch / CachyOS:** `arch-install-scripts` (`pacstrap`), `e2fsprogs`, `zstd`, `grub`, `dosfstools`, `squashfs-tools`
   - **Ubuntu / Debian:** `debootstrap`, `e2fsprogs`, `zstd`, `grub-efi-amd64-bin`, `grub-common`, `dosfstools`
   - **Fedora / Nobara:** `dnf` (or `dnf5`), `e2fsprogs`, `zstd`, `grub2-efi-x64-modules`, `grub2-tools-extra`, `dosfstools`
-  - **Bazzite / Universal Blue OCI:** `podman` or `skopeo` / `umoci`, `e2fsprogs`, `zstd`, `grub-efi-amd64-bin`, `grub-common`, `dosfstools`
 
 Clone the repository first:
 
@@ -61,12 +60,6 @@ sudo ./fedora-nobara/build-distro.sh --distro fedora --release 41 --size-gib 14 
 
 # Nobara 41
 sudo ./fedora-nobara/build-distro.sh --distro nobara --release 41 --size-gib 14 --out ./out/nobara
-```
-
-### 4. Bazzite / Universal Blue OCI
-
-```bash
-sudo ./bazzite/build-distro.sh --image ghcr.io/ublue-os/bazzite:stable --size-gib 18 --out ./out/bazzite
 ```
 
 ---
@@ -113,6 +106,6 @@ A WinLux-compatible bundle directory contains:
 ## Legal, Upstream Sources & Trademarks
 
 - All bundles produced by these scripts are **unofficial, reproducible builds** assembled directly from upstream open-source repositories — not affiliated with, sponsored by, or endorsed by any distribution or trademark holder.
-- All product names, trademarks, and logos (Arch Linux, CachyOS, Ubuntu, Debian, Fedora, Nobara, Bazzite, Universal Blue, Windows, etc.) belong to their respective owners and are used for identification only.
+- All product names, trademarks, and logos (Arch Linux, CachyOS, Ubuntu, Debian, Fedora, Nobara, Windows, etc.) belong to their respective owners and are used for identification only.
 - Packages inside generated images remain subject to their respective upstream open-source licenses (GPLv2/v3, LGPL, MIT, Apache-2.0, BSD, etc.), with corresponding source available from each distribution's official upstream repositories.
 - If you redistribute modified images publicly, review each distribution's trademark policy (for example, removing official distribution branding where required).

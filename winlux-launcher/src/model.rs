@@ -786,7 +786,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
         format!("root=UUID={} ", manifest.root_uuid.trim())
     };
     let selinux_param = match state.distro_id.trim().to_ascii_lowercase().as_str() {
-        "bazzite" | "fedora" | "nobara" => " selinux=0",
+        "fedora" | "nobara" => " selinux=0",
         _ => "",
     };
     let preamble = "insmod part_gpt\n\
@@ -1087,7 +1087,7 @@ mod tests {
         assert!(signed.contains("Return to Windows Boot Manager"));
         assert!(!unsigned.contains("selinux=0"));
 
-        for sid in ["bazzite", "fedora", "nobara"] {
+        for sid in ["fedora", "nobara"] {
             let mut bs = WinLuxState::for_distro(sid, sid, "winlux-test", 32);
             bs.host_uuid = Some("AABBCCDD11223344".to_string());
             let cfg = generate_grub_cfg(&bs, &m);
