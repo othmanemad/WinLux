@@ -176,6 +176,8 @@ arch-chroot "$WORK_MNT" bash -euo pipefail -c '
   elif systemctl list-unit-files gdm.service >/dev/null 2>&1; then
     systemctl enable gdm.service
   fi
+  pacman-key --recv-keys F3B607488DB35A47 --keyserver keyserver.ubuntu.com || true
+  pacman-key --lsign-key F3B607488DB35A47 || true
   mkinitcpio -P
   pacman -Scc --noconfirm || true
   gpgconf --kill all || true
@@ -192,7 +194,7 @@ if [[ "$FS_TYPE" == "ext4" ]]; then
   resize2fs -M "$RAW_IMG"
 fi
 
-ROOT_UUID="$(blkid -s UUID -o value "$RAW_IMG")"
+ROOT_UUID="$(blkid -p -s UUID -o value "$RAW_IMG" 2>/dev/null || dumpe2fs -h "$RAW_IMG" 2>/dev/null | awk '/Filesystem UUID:/ {print $3}')"
 RAW_BYTES="$(stat -c %s "$RAW_IMG")"
 cat > "$OUT_DIR/winlux-manifest.json" <<EOF
 {

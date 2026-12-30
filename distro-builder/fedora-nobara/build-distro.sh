@@ -106,7 +106,7 @@ LOOP_DEV=""
 e2fsck -fy "$RAW_IMG" || true
 resize2fs -M "$RAW_IMG"
 
-ROOT_UUID="$(blkid -s UUID -o value "$RAW_IMG")"
+ROOT_UUID="$(blkid -p -s UUID -o value "$RAW_IMG" 2>/dev/null || dumpe2fs -h "$RAW_IMG" 2>/dev/null | awk '/Filesystem UUID:/ {print $3}')"
 RAW_BYTES="$(stat -c %s "$RAW_IMG")"
 cat > "$OUT_DIR/winlux-manifest.json" <<EOF
 {
