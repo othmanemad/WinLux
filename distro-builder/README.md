@@ -4,17 +4,11 @@ Build reproducible, loop-bootable `.img.zst` **persistent bundles** for **WinLux
 
 A **Persistent Bundle (`.img.zst`)** saves all of your files, folders, apps, drivers, and settings permanently across reboots — unlike a standard `.iso` file, which boots a temporary live session.
 
-## Already Prebuilt Inside WinLux
+## Preferred Approach: Local `.iso` → Persistent Conversion (No Manual Building Needed)
 
-WinLux already provides one-click, SHA-256-verified unofficial community-built persistent bundles for:
+For most users, you **do not** need to build a bundle manually: just download any official Linux `.iso` from its upstream website and select **Persistent Install from `.iso`** inside WinLux. WinLux converts it locally on your PC using its ~50 MB open-source Alpine converter (`converter-builder/`).
 
-- **CachyOS** (`bundle-cachyos`)
-- **Ubuntu 24.04 LTS** (`bundle-ubuntu`)
-- **Fedora 41** (`bundle-fedora`)
-- **Nobara 41** (`bundle-nobara`)
-- **Bazzite** (`bundle-bazzite`)
-
-If you want a distro or desktop flavor that is not prebuilt yet, follow Option A or Option B below.
+Use the scripts in `distro-builder/` below only if you want to build custom `.img.zst` images locally for WinLux's **Local Bundle (`.img.zst`)** tab.
 
 ---
 
@@ -77,16 +71,7 @@ sudo ./bazzite/build-distro.sh --image ghcr.io/ublue-os/bazzite:stable --size-gi
 
 ---
 
-## Option B — Build in GitHub Actions (No Linux PC Required)
-
-1. Fork [pittyright-sudo/WinLux](https://github.com/pittyright-sudo/WinLux) on GitHub.
-2. Open the **Actions** tab in your fork and select the **Build Persistent Bundles** workflow (`.github/workflows/build-bundles.yml`).
-3. Click **Run workflow** to build on GitHub-hosted Linux runners (large images are automatically split into `rootfs.img.zst.part00`, `part01`, ... under 1.8 GiB).
-4. Download the generated release assets (or keep them in a single folder after reassembling any split parts).
-
----
-
-## How to Load Your Custom Bundle in WinLux
+## How to Load Your Custom Local Bundle in WinLux
 
 1. Copy the output folder containing `rootfs.img.zst`, `winlux-manifest.json`, and `winlux-grubx64.efi` to your Windows PC (for example, `D:\Bundles\my-distro`).
    - *If your image was split into parts (`part00`, `part01`, ...), concatenate them into a single `rootfs.img.zst` before importing.*

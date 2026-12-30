@@ -1,7 +1,8 @@
 use crate::catalog::DistroEntry;
 use crate::model::{
-    detect_script_interpreter, generate_grub_cfg, generate_iso_grub_cfg, InstallMode,
-    InstallSourceKind, InstalledDistro, IsoProbeInfo, WinLuxState,
+    detect_script_interpreter, generate_converter_grub_cfg, generate_grub_cfg,
+    generate_iso_grub_cfg, InstallMode, InstallSourceKind, InstalledDistro, IsoProbeInfo,
+    WinLuxState,
 };
 use crate::sysprobe::BundleArtifacts;
 #[cfg(windows)]
@@ -226,6 +227,224 @@ pub fn deploy_distro(
         let _ = tx.send(DeployEvent::Log(format!("ERROR: {err:#}")));
         let _ = tx.send(DeployEvent::Failed(format!("{err:#}")));
     }
+}
+
+pub fn deploy_iso_persistent(
+    state: WinLuxState,
+    entry: DistroEntry,
+    tx: Sender<DeployEvent>,
+) {
+    if let Err(err) = deploy_iso_persistent_inner(&state, &entry, &tx) {
+        let _ = tx.send(DeployEvent::Log(format!("ERROR: {err:#}")));
+        let _ = tx.send(DeployEvent::Failed(format!("{err:#}")));
+    }
+}
+
+fn deploy_iso_persistent_inner(
+    state: &WinLuxState,
+    entry: &DistroEntry,
+    tx: &Sender<DeployEvent>,
+) -> Result<()> {
+    let src_iso = PathBuf::from(state.iso_source_path.trim());
+    if !src_iso.is_file() {
+        anyhow::bail!("Official ISO file not found: {}", src_iso.display());
+    }
+    if state.mode != InstallMode::LoopNtfs {
+        anyhow::bail!(
+            "Persistent Install from .iso runs in Loop Image mode (no repartitioning)."
+        );
+    }
+
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 0.04,
+        label: "Preparing persistent installation directory...".to_string(),
+    });
+    let install_dir = PathBuf::from(&state.install_folder);
+    let conv_dst_dir = install_dir.join("converter");
+    fs::create_dir_all(&conv_dst_dir)
+        .with_context(|| format!("create {}", conv_dst_dir.display()))?;
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Install dir: {}",
+        install_dir.display()
+    )));
+
+    // 1. Save distro icon for Desktop shortcut
+    let ico_dst = install_dir.join(format!("{}.ico", state.distro_id));
+    fs::write(&ico_dst, entry.icon_ico_bytes())?;
+
+    // 2. Ensure distro-neutral WinLux ISO Converter (~50 MB) is cached & verified
+    #[cfg(windows)]
+    let conv_cache_dir = {
+        let tx_dl = tx.clone();
+        let _ = tx.send(DeployEvent::Log(
+            "Checking cached WinLux Universal ISO Converter (distro-neutral Alpine image)..."
+                .to_string(),
+        ));
+        crate::bundle_dl::ensure_converter_cached_sync(move |f, msg| {
+            let _ = tx_dl.send(DeployEvent::Progress {
+                frac: 0.05 + f * 0.25,
+                label: msg,
+            });
+        })?
+    };
+
+    #[cfg(windows)]
+    {
+        let _ = tx.send(DeployEvent::Progress {
+            frac: 0.32,
+            label: "Staging converter kernel & initramfs into install folder...".to_string(),
+        });
+        for fname in ["vmlinuz-converter", "initramfs-converter.img"] {
+            let src = conv_cache_dir.join(fname);
+            let dst = conv_dst_dir.join(fname);
+            fs::copy(&src, &dst)
+                .with_context(|| format!("copy {} -> {}", src.display(), dst.display()))?;
+        }
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Staged WinLux Converter in {}",
+            conv_dst_dir.display()
+        )));
+    }
+
+    // 3. Stage optional post-install script (LF-normalized)
+    let mut staged_script_name: Option<String> = None;
+    let raw_script = state.post_install_script_path.trim();
+    if !raw_script.is_empty() {
+        staged_script_name = Some(stage_post_install_script(
+            Path::new(raw_script),
+            &install_dir,
+            tx,
+        )?);
+    }
+
+    // 4. Copy ISO (or use in-place)
+    let dst_iso_path = PathBuf::from(state.iso_windows_path());
+    if state.iso_copy_to_install_dir && src_iso != dst_iso_path {
+        let _ = tx.send(DeployEvent::Progress {
+            frac: 0.36,
+            label: format!("Copying official ISO into {}...", install_dir.display()),
+        });
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Copying ISO: {} -> {}",
+            src_iso.display(),
+            dst_iso_path.display()
+        )));
+        copy_file_with_progress(&src_iso, &dst_iso_path, tx)?;
+    } else {
+        let _ = tx.send(DeployEvent::Log(format!(
+            "Using official ISO in-place: {}",
+            src_iso.display()
+        )));
+    }
+
+    // 5. Pre-allocate sparse target persistent loop image (<id>.img)
+    let loop_path = PathBuf::from(state.loop_image_windows_path());
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 0.72,
+        label: format!(
+            "Pre-allocating {} GiB persistent {} disk image...",
+            state.size_gib, state.root_fs
+        ),
+    });
+    let img_file = File::create(&loop_path)
+        .with_context(|| format!("create persistent disk image {}", loop_path.display()))?;
+    img_file
+        .set_len(state.size_gib * 1024 * 1024 * 1024)
+        .with_context(|| format!("set size {} GiB on {}", state.size_gib, loop_path.display()))?;
+    drop(img_file);
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Pre-allocated {} GiB loop image: {}",
+        state.size_gib,
+        loop_path.display()
+    )));
+
+    // 6. Write convert.json (password is scrubbed automatically during first-boot conversion)
+    let conv_cfg = state.to_convert_config();
+    fs::write(
+        install_dir.join("convert.json"),
+        serde_json::to_string_pretty(&conv_cfg)?,
+    )?;
+
+    // 7. Write Stage-1 GRUB config (loads converter from NTFS, keeping ESP tiny!)
+    let efi_dir_name = state.efi_dir_name();
+    let grub_cfg = generate_converter_grub_cfg(state);
+    fs::write(install_dir.join("grub.cfg"), &grub_cfg)?;
+
+    let launcher_cmd = install_dir.join(format!("Launch {}.cmd", state.distro_name));
+
+    #[cfg(windows)]
+    let (boot_guid, desktop_shortcut) = {
+        let grub_efi = conv_cache_dir.join("winlux-grubx64.efi");
+        let _ = tx.send(DeployEvent::Progress {
+            frac: 0.84,
+            label: "Installing UEFI GRUB bootloader & registering one-shot boot entry..."
+                .to_string(),
+        });
+        let guid = install_iso_efi_and_bcd(state, &grub_efi, &grub_cfg, &efi_dir_name, tx)?;
+        fs::write(install_dir.join("boot-guid.txt"), &guid)?;
+        fs::write(
+            &launcher_cmd,
+            build_launch_cmd_script(&state.distro_name, &guid),
+        )?;
+        let sc = if state.add_desktop_icon {
+            let created =
+                create_windows_desktop_shortcut(&state.distro_name, &launcher_cmd, &ico_dst)
+                    .context("create Desktop shortcut")?;
+            let _ = tx.send(DeployEvent::Log(format!(
+                "Created Windows Desktop shortcut: {created}"
+            )));
+            Some(created)
+        } else {
+            None
+        };
+        (Some(guid), sc)
+    };
+
+    #[cfg(not(windows))]
+    let (boot_guid, desktop_shortcut): (Option<String>, Option<String>) = {
+        fs::write(
+            &launcher_cmd,
+            build_launch_cmd_script(&state.distro_name, "{PREVIEW-GUID-0000}"),
+        )?;
+        (None, None)
+    };
+
+    let meta = InstalledDistro {
+        distro_id: state.distro_id.clone(),
+        distro_name: state.distro_name.clone(),
+        source_kind: InstallSourceKind::IsoPersistent,
+        iso_path: Some(dst_iso_path.to_string_lossy().to_string()),
+        mode: state.mode,
+        dedicated_disk_number: None,
+        drive_letter: state.target_drive.clone(),
+        install_dir: state.install_folder.clone(),
+        loop_image_path: Some(loop_path.to_string_lossy().to_string()),
+        size_gib: state.size_gib,
+        root_fs: state.root_fs.clone(),
+        efi_dir: format!("\\EFI\\{efi_dir_name}"),
+        boot_guid,
+        icon_path: ico_dst.to_string_lossy().to_string(),
+        launcher_cmd: launcher_cmd.to_string_lossy().to_string(),
+        desktop_shortcut,
+        post_install_script: staged_script_name,
+        secure_boot: false,
+        installed_at: format_timestamp(),
+    };
+    fs::write(
+        install_dir.join("winlux-meta.json"),
+        serde_json::to_string_pretty(&meta)?,
+    )?;
+    crate::sysprobe::register_install_dir(&install_dir);
+
+    let _ = tx.send(DeployEvent::Progress {
+        frac: 1.0,
+        label: format!(
+            "{} staged! Double-click Launch {} on Desktop — first boot converts your ISO (~60-90s) and reboots into your persistent OS.",
+            state.distro_name, state.distro_name
+        ),
+    });
+    let _ = tx.send(DeployEvent::Finished(meta));
+    Ok(())
 }
 
 pub fn deploy_iso_distro(

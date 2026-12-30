@@ -21,6 +21,8 @@ impl InstallMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum InstallSourceKind {
+    #[serde(rename = "iso-persistent")]
+    IsoPersistent,
     #[serde(rename = "iso")]
     Iso,
     #[default]
@@ -31,7 +33,8 @@ pub enum InstallSourceKind {
 impl InstallSourceKind {
     pub fn short_badge(self) -> &'static str {
         match self {
-            InstallSourceKind::Iso => "ISO",
+            InstallSourceKind::IsoPersistent => "Persistent ISO",
+            InstallSourceKind::Iso => "Live ISO",
             InstallSourceKind::Bundle => "Persistent Loop",
         }
     }
@@ -215,6 +218,11 @@ pub fn compute_storage_bounds(
         1
     };
     let (min_gib, rec_gib) = match source_kind {
+        InstallSourceKind::IsoPersistent => {
+            let min = distro_min_gib.max(16);
+            let rec = distro_rec_gib.max(min).max(32);
+            (min, rec)
+        }
         InstallSourceKind::Bundle => {
             let min = distro_min_gib.max(8).max(bundle_min_gib);
             let rec = distro_rec_gib.max(min);
@@ -322,6 +330,7 @@ pub struct WinLuxState {
     pub source_kind: InstallSourceKind,
     pub iso_boot_preset: IsoBootPreset,
     pub iso_copy_to_install_dir: bool,
+    pub delete_iso_after_convert: bool,
     pub iso_allocate_storage: bool,
     pub iso_source_path: String,
     pub selected_disk_number: Option<u32>,
@@ -353,9 +362,10 @@ impl WinLuxState {
         Self {
             distro_id: safe_id.clone(),
             distro_name: name.to_string(),
-            source_kind: InstallSourceKind::Iso,
+            source_kind: InstallSourceKind::IsoPersistent,
             iso_boot_preset: IsoBootPreset::Auto,
             iso_copy_to_install_dir: true,
+            delete_iso_after_convert: true,
             iso_allocate_storage: true,
             iso_source_path: String::new(),
             selected_disk_number: None,
@@ -453,6 +463,42 @@ impl WinLuxState {
         }
 
         match self.source_kind {
+            InstallSourceKind::IsoPersistent => {
+                let p = self.iso_source_path.trim();
+                if p.is_empty() {
+                    errs.push("Select an official Linux .iso image file in Step 1.".to_string());
+                } else if !p.to_ascii_lowercase().ends_with(".iso") {
+                    errs.push("Selected image path must end with .iso.".to_string());
+                }
+                if self.mode == InstallMode::DedicatedDrive {
+                    errs.push("Persistent Install from .iso currently runs in Loop Image mode (no repartitioning). Switch Install Mode to Loop Image, or use Live ISO / Local Bundle for Dedicated Drive.".to_string());
+                }
+                if self.size_gib < 12 {
+                    errs.push("Allocated persistent disk size must be at least 12 GiB.".to_string());
+                }
+                let u = self.username.trim();
+                if u.is_empty()
+                    || !u
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+                    || !u
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+                {
+                    errs.push("Linux username must start with a lowercase letter/underscore and contain only lowercase letters, digits, '_' or '-'.".to_string());
+                }
+                let h = self.hostname.trim();
+                if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    errs.push("Hostname may contain only letters, digits, and hyphens.".to_string());
+                }
+                if self.password.is_empty() || self.password.contains(['\n', '\r']) {
+                    errs.push("Linux password cannot be empty or contain newlines.".to_string());
+                }
+                if self.root_fs != "ext4" && self.root_fs != "btrfs" {
+                    errs.push("Root filesystem must be ext4 or btrfs.".to_string());
+                }
+            }
             InstallSourceKind::Iso => {
                 let p = self.iso_source_path.trim();
                 if p.is_empty() {
@@ -497,6 +543,12 @@ impl WinLuxState {
 
     pub fn to_install_config(&self) -> WinLuxInstallConfig {
         let (size_gib, root_fs, loop_image_path, iso_boot_preset) = match self.source_kind {
+            InstallSourceKind::IsoPersistent => (
+                self.size_gib,
+                self.root_fs.clone(),
+                Some(self.loop_image_linux_rel_path()),
+                None,
+            ),
             InstallSourceKind::Iso => (
                 self.size_gib,
                 "iso9660".to_string(),
@@ -569,6 +621,105 @@ impl WinLuxState {
             post_install,
         }
     }
+
+    pub fn install_dir_linux_rel_path(&self) -> String {
+        win_path_to_linux_rel(self.install_folder.trim_end_matches('\\'))
+            .unwrap_or_else(|| format!("/WinLux/{}", self.distro_id))
+    }
+
+    pub fn to_convert_config(&self) -> ConvertConfig {
+        let post_install = {
+            let p = self.post_install_script_path.trim();
+            if p.is_empty() {
+                None
+            } else {
+                detect_script_interpreter(p).map(|interp| {
+                    let filename = PathBuf::from(p)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "post-install.sh".to_string());
+                    PostInstallSection {
+                        relative_path: format!("post-install/{filename}"),
+                        filename,
+                        interpreter: interp.to_string(),
+                        run_as: self.post_install_run_as,
+                        auto_run: self.post_install_auto_run,
+                    }
+                })
+            }
+        };
+        ConvertConfig {
+            version: 1,
+            distro_id: self.distro_id.clone(),
+            distro_name: self.distro_name.clone(),
+            iso_rel_path: self.iso_linux_rel_path(),
+            loop_rel_path: self.loop_image_linux_rel_path(),
+            root_fs: self.root_fs.clone(),
+            host_uuid: self.host_uuid.clone().unwrap_or_default(),
+            efi_dir: self.efi_dir_name(),
+            delete_iso_after: self.iso_copy_to_install_dir && self.delete_iso_after_convert,
+            linux: LinuxSection {
+                username: self.username.trim().to_string(),
+                password: self.password.clone(),
+                hostname: self.hostname.trim().to_string(),
+                timezone: self.timezone.trim().to_string(),
+                keymap: self.keymap.trim().to_string(),
+                autologin: self.autologin,
+            },
+            post_install,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConvertConfig {
+    pub version: u32,
+    pub distro_id: String,
+    pub distro_name: String,
+    pub iso_rel_path: String,
+    pub loop_rel_path: String,
+    pub root_fs: String,
+    pub host_uuid: String,
+    pub efi_dir: String,
+    pub delete_iso_after: bool,
+    pub linux: LinuxSection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_install: Option<PostInstallSection>,
+}
+
+pub fn generate_converter_grub_cfg(state: &WinLuxState) -> String {
+    let host_uuid = state.host_uuid.as_deref().unwrap_or("HOST_UUID_HERE");
+    let install_rel = state.install_dir_linux_rel_path();
+    let conv_json_rel = format!("{install_rel}/convert.json");
+    let conv_dir_rel = format!("{install_rel}/converter");
+    format!(
+        "insmod part_gpt\n\
+         insmod part_msdos\n\
+         insmod fat\n\
+         insmod exfat\n\
+         insmod ntfs\n\
+         insmod ext2\n\
+         insmod btrfs\n\
+         insmod loopback\n\
+         insmod all_video\n\
+         set gfxpayload=keep\n\
+         set timeout=3\n\
+         set default=0\n\n\
+         menuentry \"WinLux - Convert & Install {name} (One-Time Setup)\" {{\n\
+           search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+           if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"{conv_json_rel}\"; fi\n\
+           linux ($host){conv_dir_rel}/vmlinuz-converter winlux_host_uuid={host_uuid} winlux_convert={conv_json_rel} rw\n\
+           initrd ($host){conv_dir_rel}/initramfs-converter.img\n\
+         }}\n\n\
+         menuentry \"Return to Windows Boot Manager\" {{\n\
+           search --no-floppy --file --set=win_esp /EFI/Microsoft/Boot/bootmgfw.efi\n\
+           chainloader ($win_esp)/EFI/Microsoft/Boot/bootmgfw.efi\n\
+         }}\n",
+        name = state.distro_name,
+        host_uuid = host_uuid,
+        conv_json_rel = conv_json_rel,
+        conv_dir_rel = conv_dir_rel,
+    )
 }
 
 pub fn win_path_to_linux_rel(path: &str) -> Option<String> {
@@ -955,6 +1106,30 @@ mod tests {
     }
 
     #[test]
+    fn iso_persistent_convert_config_and_stage1_grub_cfg() {
+        let mut s = WinLuxState::for_distro("cachyos", "CachyOS", "winlux-cachyos", 32);
+        s.source_kind = InstallSourceKind::IsoPersistent;
+        s.iso_source_path = "D:\\Downloads\\cachyos.iso".to_string();
+        s.install_folder = "D:\\WinLux\\cachyos".to_string();
+        s.host_uuid = Some("AABBCCDD11223344".to_string());
+        s.password = "secret123".to_string();
+        assert!(s.validate().is_empty());
+
+        let cfg = s.to_convert_config();
+        assert_eq!(cfg.iso_rel_path, "/WinLux/cachyos/cachyos.iso");
+        assert_eq!(cfg.loop_rel_path, "/WinLux/cachyos/cachyos.img");
+        assert_eq!(cfg.efi_dir, "WinLux-cachyos");
+        assert!(cfg.delete_iso_after);
+        assert_eq!(cfg.linux.password, "secret123");
+
+        let grub = generate_converter_grub_cfg(&s);
+        assert!(grub.contains("($host)/WinLux/cachyos/converter/vmlinuz-converter"));
+        assert!(grub.contains("($host)/WinLux/cachyos/converter/initramfs-converter.img"));
+        assert!(grub.contains("winlux_convert=/WinLux/cachyos/convert.json"));
+        assert!(grub.contains("Return to Windows Boot Manager"));
+    }
+
+    #[test]
     fn generate_iso_grub_cfg_presets() {
         let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
         s.host_uuid = Some("F0125001124FCAF4".to_string());
@@ -1078,6 +1253,7 @@ mod tests {
     #[test]
     fn dedicated_drive_requires_disk_and_confirmation() {
         let mut s = WinLuxState::for_distro("ubuntu", "Ubuntu 24.04", "winlux-ubuntu", 32);
+        s.source_kind = InstallSourceKind::Iso;
         s.iso_source_path = "C:\\Downloads\\ubuntu.iso".to_string();
         s.mode = InstallMode::DedicatedDrive;
         assert!(s.validate().iter().any(|e| e.contains("physical disk")));

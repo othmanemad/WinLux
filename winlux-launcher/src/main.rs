@@ -6,13 +6,13 @@ mod sysprobe;
 mod updater;
 
 use bundle_dl::{
-    approximate_bundle_size_label, format_bytes, format_eta, format_speed, official_bundle_tag,
-    start_official_bundle_download, BundleDlEvent, BundleDlStage, BundleDlStats,
+    format_bytes, format_eta, format_speed, is_converter_cached, start_converter_download,
+    BundleDlEvent, BundleDlStage, BundleDlStats,
 };
 use catalog::{load_catalog, winlux_logo_png_bytes, DistroEntry};
 use deploy::{
-    deploy_distro, deploy_iso_distro, launch_distro, repair_desktop_shortcut, uninstall_distro,
-    DeployEvent,
+    deploy_distro, deploy_iso_distro, deploy_iso_persistent, launch_distro,
+    repair_desktop_shortcut, uninstall_distro, DeployEvent,
 };
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, IconData, Margin, Pos2, RichText, Stroke,
@@ -98,8 +98,6 @@ struct WinLuxApp {
     search: String,
     family_filter: String,
     bundle_dir_input: String,
-    official_bundle_dl_dir: String,
-    use_official_bundle_tab: bool,
     bundle_dl_rx: Option<Receiver<BundleDlEvent>>,
     bundle_dl_cancel: Option<Arc<AtomicBool>>,
     bundle_downloading: bool,
@@ -169,8 +167,8 @@ impl WinLuxApp {
             state.target_drive = vol.letter.clone();
             state.host_uuid = vol.uuid.clone();
         }
-        // Default source is Unofficial Persistent Bundle — user must pick folder & download (no auto-populate).
-        state.source_kind = InstallSourceKind::Bundle;
+        // Default source is Persistent Install from .iso — user picks their own official .iso (zero auto-populate).
+        state.source_kind = InstallSourceKind::IsoPersistent;
         state.install_folder.clear();
 
         let mut icons = HashMap::new();
@@ -196,8 +194,6 @@ impl WinLuxApp {
             search: String::new(),
             family_filter: "all".to_string(),
             bundle_dir_input: String::new(),
-            official_bundle_dl_dir: String::new(),
-            use_official_bundle_tab: true,
             bundle_dl_rx: None,
             bundle_dl_cancel: None,
             bundle_downloading: false,
@@ -252,40 +248,6 @@ impl WinLuxApp {
         self.state.distro_name = e.name.clone();
         self.state.hostname = e.default_hostname.clone();
         self.state.size_gib = e.recommended_gib;
-        if official_bundle_tag(&e.id).is_some() {
-            self.state.source_kind = InstallSourceKind::Bundle;
-            self.use_official_bundle_tab = true;
-            if !self.bundle_downloading {
-                self.bundle_dl_stats = None;
-                self.bundle_dl_summary = None;
-            }
-            let dl_root = self.official_bundle_dl_dir.trim();
-            if !dl_root.is_empty() {
-                let cand = PathBuf::from(dl_root).join(&e.id);
-                let probed = probe_bundle_dir(&cand);
-                if probed.is_ready() {
-                    self.bundle_dir_input = cand.to_string_lossy().to_string();
-                    self.artifacts = probed;
-                    self.bundle_dl_label = "Loaded existing verified bundle".to_string();
-                } else {
-                    self.bundle_dir_input.clear();
-                    self.artifacts = BundleArtifacts::default();
-                    self.bundle_dl_label.clear();
-                }
-            } else {
-                self.bundle_dir_input.clear();
-                self.artifacts = BundleArtifacts::default();
-                self.bundle_dl_label.clear();
-            }
-        } else if self.use_official_bundle_tab {
-            self.state.source_kind = InstallSourceKind::Iso;
-            self.use_official_bundle_tab = false;
-            if !self.bundle_downloading {
-                self.bundle_dl_stats = None;
-                self.bundle_dl_summary = None;
-            }
-            self.bundle_dl_label.clear();
-        }
     }
 
     fn sync_target_drive_from_folder(&mut self, folder: &str) {
@@ -370,7 +332,7 @@ impl WinLuxApp {
 
     fn source_is_ready(&self) -> bool {
         match self.state.source_kind {
-            InstallSourceKind::Iso => self.iso_info.is_ready(),
+            InstallSourceKind::IsoPersistent | InstallSourceKind::Iso => self.iso_info.is_ready(),
             InstallSourceKind::Bundle => self.artifacts.is_ready(),
         }
     }
@@ -450,6 +412,9 @@ impl WinLuxApp {
         let st = self.state.clone();
         let entry = self.selected_entry().clone();
         match st.source_kind {
+            InstallSourceKind::IsoPersistent => {
+                std::thread::spawn(move || deploy_iso_persistent(st, entry, tx));
+            }
             InstallSourceKind::Iso => {
                 let info = self.iso_info.clone();
                 std::thread::spawn(move || deploy_iso_distro(st, entry, info, tx));
@@ -461,17 +426,10 @@ impl WinLuxApp {
         }
     }
 
-    fn trigger_bundle_download(&mut self) {
+    fn trigger_converter_download(&mut self) {
         if self.bundle_downloading {
             return;
         }
-        let dir_str = self.official_bundle_dl_dir.trim();
-        if dir_str.is_empty() {
-            self.set_toast(ToastKind::Warning, "Choose a download location first.");
-            return;
-        }
-        let distro_id = self.state.distro_id.clone();
-        let dest = PathBuf::from(dir_str).join(&distro_id);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         self.bundle_dl_rx = Some(rx);
@@ -479,7 +437,7 @@ impl WinLuxApp {
         self.bundle_downloading = true;
         self.bundle_dl_progress = 0.01;
         self.bundle_dl_summary = None;
-        self.bundle_dl_label = format!("Connecting to unofficial {distro_id} bundle...");
+        self.bundle_dl_label = "Connecting to WinLux Universal ISO Converter...".to_string();
         self.bundle_dl_stats = Some(BundleDlStats {
             stage: BundleDlStage::Connecting,
             overall_frac: 0.01,
@@ -487,12 +445,12 @@ impl WinLuxApp {
             total_bytes: 0,
             speed_bps: 0.0,
             eta_secs: None,
-            current_file: distro_id.clone(),
+            current_file: "converter-latest".to_string(),
             parts_done: 0,
-            parts_total: 0,
+            parts_total: 3,
             detail: self.bundle_dl_label.clone(),
         });
-        start_official_bundle_download(distro_id, dest, cancel, tx);
+        start_converter_download(cancel, tx);
     }
 
     fn cancel_bundle_download(&mut self) {
@@ -525,12 +483,10 @@ impl WinLuxApp {
                     total_bytes,
                     elapsed_secs,
                 } => {
-                    self.bundle_dir_input = dir.to_string_lossy().to_string();
-                    self.artifacts = probe_bundle_dir(&dir);
                     self.bundle_dl_progress = 1.0;
-                    self.bundle_dl_label = "Bundle downloaded and verified!".to_string();
+                    self.bundle_dl_label = "WinLux Converter cached and verified!".to_string();
                     self.bundle_dl_summary = Some(format!(
-                        "Verified {} in {}  •  Saved to {}",
+                        "Verified {} in {}  •  Cached in {}",
                         format_bytes(total_bytes),
                         format_eta(elapsed_secs.round().max(1.0) as u64),
                         dir.display()
@@ -538,7 +494,7 @@ impl WinLuxApp {
                     self.bundle_dl_stats = None;
                     self.set_toast(
                         ToastKind::Success,
-                        format!("Downloaded and verified {} bundle.", self.state.distro_name),
+                        "WinLux Universal ISO Converter downloaded and verified!",
                     );
                     self.bundle_downloading = false;
                     done = true;
@@ -548,14 +504,14 @@ impl WinLuxApp {
                     self.bundle_dl_label.clear();
                     self.bundle_dl_stats = None;
                     self.bundle_dl_summary = None;
-                    self.set_toast(ToastKind::Info, "Bundle download cancelled.");
+                    self.set_toast(ToastKind::Info, "Converter download cancelled.");
                     self.bundle_downloading = false;
                     done = true;
                 }
                 BundleDlEvent::Failed(msg) => {
                     self.bundle_dl_label = "Download failed".to_string();
                     self.bundle_dl_stats = None;
-                    self.set_toast(ToastKind::Error, format!("Bundle download: {msg}"));
+                    self.set_toast(ToastKind::Error, format!("Converter download: {msg}"));
                     self.bundle_downloading = false;
                     done = true;
                 }
@@ -1159,8 +1115,9 @@ impl WinLuxApp {
                                             .color(Color32::WHITE),
                                     );
                                     let (fg, bg) = match info.source_kind {
+                                        InstallSourceKind::IsoPersistent
+                                        | InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                         InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
-                                        InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                     };
                                     pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
                                     if info.mode == InstallMode::DedicatedDrive {
@@ -1331,8 +1288,11 @@ impl WinLuxApp {
                                                 .color(Color32::WHITE),
                                         );
                                         let (fg, bg) = match info.source_kind {
+                                            InstallSourceKind::IsoPersistent
+                                            | InstallSourceKind::Bundle => {
+                                                (COL_SUCCESS, COL_SUCCESS_BG)
+                                            }
                                             InstallSourceKind::Iso => (COL_PRIMARY, COL_PRIMARY_BG),
-                                            InstallSourceKind::Bundle => (COL_SUCCESS, COL_SUCCESS_BG),
                                         };
                                         pill_badge(ui, info.source_kind.short_badge(), fg, bg, true);
                                         if info.mode == InstallMode::DedicatedDrive {
@@ -1487,11 +1447,11 @@ impl WinLuxApp {
                                 "Source ready to configure"
                             } else {
                                 match self.state.source_kind {
-                                    InstallSourceKind::Iso => {
-                                        "Required: Select a valid .iso file to continue"
+                                    InstallSourceKind::IsoPersistent | InstallSourceKind::Iso => {
+                                        "Required: Select a valid official .iso file to continue"
                                     }
                                     InstallSourceKind::Bundle => {
-                                        "Required: Select a complete bundle folder to continue"
+                                        "Required: Select a complete local bundle folder to continue"
                                     }
                                 }
                             };
@@ -1630,8 +1590,8 @@ impl WinLuxApp {
             ui,
             COL_PRIMARY,
             COL_PRIMARY_BG,
-            "Want a permanent Linux installation?",
-            "Choose Unofficial Persistent Bundle (or Local Bundle) so all your files, folders, apps, and settings in each session are saved for your next login. Standard .iso images boot a temporary live session.",
+            "Want a permanent Linux installation from your own official .iso?",
+            "Keep 'Persistent Install from .iso' selected! WinLux converts any official Linux .iso locally on your PC into a 100% persistent system (keeping the real desktop, drivers, Wi-Fi, Bluetooth, and apps). Choose 'Quick Live Test (.iso)' only to try an OS temporarily.",
         );
         ui.add_space(10.0);
 
@@ -1787,29 +1747,28 @@ impl WinLuxApp {
             ui.add_space(6.0);
 
             ui.columns(3, |cols| {
-                let official_active = self.state.source_kind == InstallSourceKind::Bundle
-                    && self.use_official_bundle_tab;
+                let persist_active = self.state.source_kind == InstallSourceKind::IsoPersistent;
                 if cols[0]
                     .add(
                         egui::Button::new(
-                            RichText::new("Unofficial Persistent Bundle")
+                            RichText::new("Persistent Install from .iso")
                                 .size(12.0)
                                 .strong()
-                                .color(if official_active {
+                                .color(if persist_active {
                                     Color32::WHITE
                                 } else {
                                     COL_MUTED
                                 }),
                         )
-                        .fill(if official_active {
-                            COL_PRIMARY_BG
+                        .fill(if persist_active {
+                            COL_SUCCESS_BG
                         } else {
                             COL_ELEVATED
                         })
                         .stroke(Stroke::new(
                             1.0_f32,
-                            if official_active {
-                                COL_PRIMARY
+                            if persist_active {
+                                COL_SUCCESS
                             } else {
                                 COL_BORDER
                             },
@@ -1819,15 +1778,15 @@ impl WinLuxApp {
                     )
                     .clicked()
                 {
-                    self.state.source_kind = InstallSourceKind::Bundle;
-                    self.use_official_bundle_tab = true;
+                    self.state.source_kind = InstallSourceKind::IsoPersistent;
+                    self.state.mode = InstallMode::LoopNtfs;
                 }
 
                 let iso_active = self.state.source_kind == InstallSourceKind::Iso;
                 if cols[1]
                     .add(
                         egui::Button::new(
-                            RichText::new("ISO Image (.iso)")
+                            RichText::new("Quick Live Test (.iso)")
                                 .size(12.0)
                                 .strong()
                                 .color(if iso_active { Color32::WHITE } else { COL_MUTED }),
@@ -1843,11 +1802,9 @@ impl WinLuxApp {
                     .clicked()
                 {
                     self.state.source_kind = InstallSourceKind::Iso;
-                    self.use_official_bundle_tab = false;
                 }
 
-                let local_bundle_active = self.state.source_kind == InstallSourceKind::Bundle
-                    && !self.use_official_bundle_tab;
+                let local_bundle_active = self.state.source_kind == InstallSourceKind::Bundle;
                 if cols[2]
                     .add(
                         egui::Button::new(
@@ -1879,253 +1836,148 @@ impl WinLuxApp {
                     .clicked()
                 {
                     self.state.source_kind = InstallSourceKind::Bundle;
-                    self.use_official_bundle_tab = false;
                 }
             });
 
             ui.add_space(8.0);
 
             match self.state.source_kind {
-                InstallSourceKind::Bundle if self.use_official_bundle_tab => {
-                    if let Some(tag) = official_bundle_tag(&self.state.distro_id) {
-                        let release_url = format!(
-                            "https://github.com/pittyright-sudo/WinLux/releases/tag/{tag}"
-                        );
-                        let workflow_url =
-                            "https://github.com/pittyright-sudo/WinLux/blob/main/.github/workflows/build-bundles.yml";
-                        let approx_sz = approximate_bundle_size_label(&self.state.distro_id);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "Auto-selected unofficial community-built 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots.",
-                                        self.state.distro_name
-                                    ))
-                                    .size(11.5)
-                                    .color(COL_MUTED),
-                                )
-                                .wrap(),
-                            );
-                            if !approx_sz.is_empty() {
-                                pill_badge(
-                                    ui,
-                                    &format!("Approx. download: {approx_sz}"),
-                                    COL_PRIMARY,
-                                    COL_PRIMARY_BG,
-                                    false,
-                                );
-                            }
-                        });
+                InstallSourceKind::IsoPersistent => {
+                    let dl_url = self.selected_entry().download_url.clone();
+                    let distro_name = self.state.distro_name.clone();
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Pick an official {} .iso downloaded straight from the distro's website. WinLux converts it locally on your PC into a 100% persistent ext4/btrfs install — keeping all official drivers, desktop theme, Wi-Fi, Bluetooth, and apps.",
+                                distro_name
+                            ))
+                            .size(11.5)
+                            .color(COL_MUTED),
+                        )
+                        .wrap(),
+                    );
+                    if !dl_url.is_empty() {
                         ui.add_space(4.0);
-                        egui::Frame::new()
-                            .fill(COL_ELEVATED)
-                            .stroke(Stroke::new(1.0_f32, COL_BORDER))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new("Need the official ISO?")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(COL_TEXT),
+                            );
+                            ui.hyperlink_to(
+                                RichText::new(format!("Download {distro_name} ISO from upstream ({dl_url})"))
+                                    .size(11.0)
+                                    .color(COL_PRIMARY),
+                                &dl_url,
+                            );
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let edit_w = (ui.available_width() - 190.0).max(200.0);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut self.state.iso_source_path)
+                                .desired_width(edit_w)
+                                .hint_text(
+                                    RichText::new("No official .iso selected — click Browse .iso...")
+                                        .color(COL_DIM),
+                                ),
+                        );
+                        if edit.changed() {
+                            self.rescan_iso();
+                        }
+                        if ui.add(ghost_button("Scan")).clicked() {
+                            self.rescan_iso();
+                        }
+                        #[cfg(windows)]
+                        if ui.add(ghost_button("Browse .iso")).clicked() {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("Linux ISO Image", &["iso", "ISO"])
+                                .pick_file()
+                            {
+                                self.state.iso_source_path = file.to_string_lossy().to_string();
+                                self.rescan_iso();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let conv_cached = is_converter_cached();
+                    ui.horizontal_wrapped(|ui| {
+                        let file_ok =
+                            self.iso_info.iso_path.is_file() && self.iso_info.file_size_bytes > 0;
+                        let size_lbl = if file_ok {
+                            format!("Official ISO ({:.2} GiB)", self.iso_info.size_gib())
+                        } else {
+                            "Official ISO File".to_string()
+                        };
+                        status_pill(ui, &size_lbl, file_ok);
+                        if !self.iso_info.volume_label.is_empty() {
+                            status_pill(ui, &format!("Label: {}", self.iso_info.volume_label), true);
+                        }
+                        status_pill(
+                            ui,
+                            if conv_cached {
+                                "WinLux Converter (~50 MB): Cached"
+                            } else {
+                                "WinLux Converter (~50 MB): Auto-downloads on install"
+                            },
+                            conv_cached,
+                        );
+                    });
+
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(COL_ELEVATED)
+                        .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new("Verify source:")
+                                        RichText::new("How local ISO conversion works (zero third-party distro hosting):")
                                             .size(11.0)
                                             .strong()
                                             .color(COL_TEXT),
                                     );
-                                    ui.hyperlink_to(
-                                        RichText::new(format!("Release & SHA-256 ({tag})"))
-                                            .size(11.0)
-                                            .color(COL_PRIMARY),
-                                        &release_url,
-                                    );
-                                    ui.label(RichText::new("•").size(11.0).color(COL_DIM));
-                                    ui.hyperlink_to(
-                                        RichText::new("Open-source build script")
-                                            .size(11.0)
-                                            .color(COL_PRIMARY),
-                                        workflow_url,
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(
-                                        "Every downloaded file is automatically checked against SHA256SUMS.txt before installation.",
-                                    )
-                                    .size(10.5)
-                                    .color(COL_DIM),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(
-                                            "Unofficial community-built bundles from upstream repos — not affiliated with or endorsed by any distribution. Trademarks belong to their respective owners.",
-                                        )
-                                        .size(10.0)
-                                        .color(COL_DIM),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let reserve = if cfg!(windows) { 298.0 } else { 165.0 };
-                            let edit_w = (ui.available_width() - reserve).max(150.0);
-                            let dl_edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.official_bundle_dl_dir)
-                                    .desired_width(edit_w)
-                                    .hint_text(
-                                        RichText::new(
-                                            "No download folder selected — click Download location...",
-                                        )
-                                        .color(COL_DIM),
-                                    ),
-                            );
-                            if dl_edit.changed() {
-                                let d = self.official_bundle_dl_dir.trim().to_string();
-                                if !d.is_empty() {
-                                    let cand = PathBuf::from(&d).join(&self.state.distro_id);
-                                    let probed = probe_bundle_dir(&cand);
-                                    if probed.is_ready() {
-                                        self.bundle_dir_input = cand.to_string_lossy().to_string();
-                                        self.artifacts = probed;
-                                        self.bundle_dl_label =
-                                            "Loaded existing verified bundle".to_string();
-                                    }
-                                }
-                            }
-                            #[cfg(windows)]
-                            if ui
-                                .add_enabled(
-                                    !self.bundle_downloading,
-                                    ghost_button("Download location"),
-                                )
-                                .clicked()
-                            {
-                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    let d = dir.to_string_lossy().to_string();
-                                    self.official_bundle_dl_dir = d.clone();
-                                    let cand = PathBuf::from(&d).join(&self.state.distro_id);
-                                    let probed = probe_bundle_dir(&cand);
-                                    if probed.is_ready() {
-                                        self.bundle_dir_input = cand.to_string_lossy().to_string();
-                                        self.artifacts = probed;
-                                        self.bundle_dl_label =
-                                            "Loaded existing verified bundle".to_string();
-                                    }
-                                }
-                            }
-                            if self.bundle_downloading {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Cancel Download")
-                                                .size(12.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(COL_DANGER_BG)
-                                        .stroke(Stroke::new(1.0_f32, COL_DANGER))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .min_size(Vec2::new(138.0, 30.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.cancel_bundle_download();
-                                }
-                            } else {
-                                let can_dl = !self.official_bundle_dl_dir.trim().is_empty();
-                                let btn_lbl = if self.artifacts.is_ready() {
-                                    "Re-verify Bundle"
-                                } else {
-                                    "Download Bundle"
-                                };
-                                if ui
-                                    .add_enabled(
-                                        can_dl,
-                                        primary_button(btn_lbl, Vec2::new(138.0, 30.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.trigger_bundle_download();
-                                }
-                            }
-                        });
-                        if let Some(stats) = self.bundle_dl_stats.clone() {
-                            ui.add_space(8.0);
-                            render_bundle_download_card(ui, &stats);
-                        } else if self.artifacts.is_ready() {
-                            ui.add_space(8.0);
-                            let summary_txt = self.bundle_dl_summary.clone().unwrap_or_else(|| {
-                                if !self.bundle_dir_input.is_empty() {
-                                    format!("Loaded verified bundle from {}", self.bundle_dir_input)
-                                } else {
-                                    "Verified bundle ready.".to_string()
-                                }
-                            });
-                            egui::Frame::new()
-                                .fill(COL_SUCCESS_BG)
-                                .stroke(Stroke::new(1.0_f32, COL_SUCCESS.gamma_multiply(0.85)))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        paint_dot(ui, COL_SUCCESS, 3.8);
-                                        ui.label(
-                                            RichText::new("Bundle Verified & Ready")
-                                                .size(12.0)
-                                                .strong()
-                                                .color(COL_SUCCESS),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new("Click 'Next: Storage & Options >'")
-                                                        .size(10.5)
-                                                        .color(COL_TEXT),
-                                                );
-                                            },
-                                        );
-                                    });
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(summary_txt).size(10.5).color(COL_MUTED),
+                                            RichText::new(
+                                                "WinLux caches one tiny ~50 MB open-source Alpine converter image (SHA-256 verified) and reuses it for every distro. On first boot (~60-90s), it unpacks your official .iso into a persistent ext4/btrfs loop disk and reboots straight into your installed OS.",
+                                            )
+                                            .size(10.5)
+                                            .color(COL_MUTED),
                                         )
                                         .wrap(),
                                     );
                                 });
-                        } else if !self.bundle_dl_label.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(&self.bundle_dl_label)
-                                    .size(11.0)
-                                    .color(COL_DANGER),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            status_pill(ui, "rootfs.img.zst", self.artifacts.rootfs_zst.is_some());
-                            status_pill(
-                                ui,
-                                "winlux-manifest.json",
-                                self.artifacts.manifest_info.is_some(),
-                            );
-                            status_pill(
-                                ui,
-                                "winlux-grubx64.efi",
-                                self.artifacts.grub_efi.is_some(),
-                            );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if self.bundle_downloading {
+                                        if ui.add(danger_button("Cancel")).clicked() {
+                                            self.cancel_bundle_download();
+                                        }
+                                    } else {
+                                        let lbl = if conv_cached {
+                                            "Re-verify Converter"
+                                        } else {
+                                            "Pre-download Converter"
+                                        };
+                                        if ui.add(ghost_button(lbl)).clicked() {
+                                            self.trigger_converter_download();
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(stats) = self.bundle_dl_stats.clone() {
+                                ui.add_space(6.0);
+                                render_bundle_download_card(ui, &stats);
+                            } else if let Some(ref sum) = self.bundle_dl_summary {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(sum).size(10.5).color(COL_SUCCESS));
+                            }
                         });
-                    } else {
-                        alert_banner(
-                            ui,
-                            COL_PRIMARY,
-                            COL_PRIMARY_BG,
-                            &format!(
-                                "No prebuilt unofficial bundle configured for {} yet.",
-                                self.state.distro_name
-                            ),
-                            "Prebuilt unofficial 1-click persistent bundles currently support CachyOS, Ubuntu, Fedora, Nobara, and Bazzite. Use ISO Image (.iso) or Local Bundle (.img.zst) for this distro.",
-                        );
-                    }
                 }
                 InstallSourceKind::Iso => {
                     ui.add(
@@ -2376,6 +2228,9 @@ impl WinLuxApp {
                     );
                 } else {
                     let layout_desc = match self.state.source_kind {
+                        InstallSourceKind::IsoPersistent => {
+                            "Persistent Install from .iso runs in Loop Image mode (no repartitioning). Switch Install Mode above to Loop Image."
+                        }
                         InstallSourceKind::Iso => {
                             "GPT layout: 512 MiB FAT32 EFI (standalone bootable) + NTFS data partition holding the .iso. Metadata & Desktop shortcut stay on your OS drive."
                         }
@@ -2528,7 +2383,8 @@ impl WinLuxApp {
                     free_space_bar(ui, v);
                 }
                 let bounds = self.current_storage_bounds(&entry);
-                let slider_enabled = self.state.source_kind == InstallSourceKind::Bundle
+                let slider_enabled = self.state.source_kind == InstallSourceKind::IsoPersistent
+                    || self.state.source_kind == InstallSourceKind::Bundle
                     || self.state.iso_allocate_storage;
                 if slider_enabled {
                     self.state.size_gib = self
@@ -2601,7 +2457,19 @@ impl WinLuxApp {
                             .color(COL_DIM),
                         );
                     }
-                    InstallSourceKind::Bundle => {
+                    InstallSourceKind::IsoPersistent | InstallSourceKind::Bundle => {
+                        if self.state.source_kind == InstallSourceKind::IsoPersistent {
+                            ui.checkbox(
+                                &mut self.state.iso_copy_to_install_dir,
+                                "Copy .iso into the install folder before converting (recommended)",
+                            );
+                            if self.state.iso_copy_to_install_dir {
+                                ui.checkbox(
+                                    &mut self.state.delete_iso_after_convert,
+                                    "Delete temporary .iso copy automatically after conversion succeeds (reclaims space)",
+                                );
+                            }
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Install Folder:");
                             let btn_reserve = if cfg!(windows) { 125.0 } else { 12.0 };
@@ -2804,7 +2672,7 @@ impl WinLuxApp {
                         .wrap(),
                     );
                 }
-                InstallSourceKind::Bundle => {
+                InstallSourceKind::IsoPersistent | InstallSourceKind::Bundle => {
                     ui.label(
                         RichText::new("Linux Account & Desktop Integration")
                             .size(14.5)
@@ -2973,7 +2841,7 @@ impl WinLuxApp {
 
                 ui.add_space(6.0);
                 match self.state.source_kind {
-                    InstallSourceKind::Bundle => {
+                    InstallSourceKind::IsoPersistent | InstallSourceKind::Bundle => {
                         ui.checkbox(
                             &mut self.state.post_install_auto_run,
                             "Auto-run on first boot (plus Desktop shortcut to re-run anytime)",
@@ -3038,6 +2906,33 @@ impl WinLuxApp {
                         &format!("{} ({})", self.state.distro_name, self.state.distro_id),
                     );
                     match self.state.source_kind {
+                        InstallSourceKind::IsoPersistent => {
+                            let src = if self.state.iso_source_path.trim().is_empty() {
+                                "(not selected)".to_string()
+                            } else {
+                                format!(
+                                    "{} ({:.2} GiB)",
+                                    self.state.iso_source_path.trim(),
+                                    self.iso_info.size_gib()
+                                )
+                            };
+                            summary_row(ui, "Source", &format!("Persistent Install from Official ISO - {src}"));
+                            summary_row(
+                                ui,
+                                "Persistent Disk",
+                                &format!("{} GiB ({})", self.state.size_gib, self.state.root_fs),
+                            );
+                            summary_row(
+                                ui,
+                                "Account",
+                                &format!("{} @ {}", self.state.username, self.state.hostname),
+                            );
+                            summary_row(
+                                ui,
+                                "First Boot",
+                                "WinLux Converter unpacks official ISO -> persistent loop disk (~60-90s), then reboots into Linux",
+                            );
+                        }
                         InstallSourceKind::Iso => {
                             let src = if self.state.iso_source_path.trim().is_empty() {
                                 "(not selected)".to_string()
@@ -3123,7 +3018,7 @@ impl WinLuxApp {
                         let interp =
                             detect_script_interpreter(&script_trimmed).unwrap_or("unsupported");
                         match self.state.source_kind {
-                            InstallSourceKind::Bundle => {
+                            InstallSourceKind::IsoPersistent | InstallSourceKind::Bundle => {
                                 let mode = if self.state.post_install_auto_run {
                                     "auto-run"
                                 } else {
@@ -3752,7 +3647,7 @@ impl WinLuxApp {
                     paint_hairline(ui);
                     ui.add_space(12.0);
 
-                    // Card 1 — Persistent Bundle (recommended)
+                    // Card 1 — Persistent Install from official .iso (recommended)
                     egui::Frame::new()
                         .fill(COL_SUCCESS_BG)
                         .stroke(Stroke::new(1.0_f32, COL_SUCCESS.gamma_multiply(0.85)))
@@ -3763,7 +3658,7 @@ impl WinLuxApp {
                             ui.horizontal(|ui| {
                                 paint_dot(ui, COL_SUCCESS, 4.0);
                                 ui.label(
-                                    RichText::new("Persistent Bundle (.img.zst)  -  Best for Daily Use")
+                                    RichText::new("Persistent Install from .iso  -  Best for Daily Use")
                                         .size(13.0)
                                         .strong()
                                         .color(COL_SUCCESS),
@@ -3773,7 +3668,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "Go with Persistent Bundle if you want your files, folders, installed apps, and settings saved permanently. Every time you reboot into Linux, everything stays right where you left it.",
+                                        "Pick any official Linux .iso downloaded straight from the distro's website. WinLux converts it locally on your PC into a 100% persistent ext4/btrfs install — keeping all official drivers, desktop themes, Wi-Fi, Bluetooth, and apps, with all files and settings saved permanently across reboots.",
                                     )
                                     .size(12.0)
                                     .color(COL_TEXT),
@@ -3784,7 +3679,7 @@ impl WinLuxApp {
 
                     ui.add_space(10.0);
 
-                    // Card 2 — ISO Image (testing)
+                    // Card 2 — Quick Live Test (.iso)
                     egui::Frame::new()
                         .fill(COL_PRIMARY_BG)
                         .stroke(Stroke::new(1.0_f32, COL_PRIMARY.gamma_multiply(0.75)))
@@ -3795,7 +3690,7 @@ impl WinLuxApp {
                             ui.horizontal(|ui| {
                                 paint_dot(ui, COL_PRIMARY, 4.0);
                                 ui.label(
-                                    RichText::new("ISO Image (.iso)  -  Best for Testing an OS")
+                                    RichText::new("Quick Live Test (.iso)  -  Best for Testing an OS")
                                         .size(13.0)
                                         .strong()
                                         .color(COL_PRIMARY),
@@ -3805,7 +3700,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "Choose an ISO file if you just want to test how a Linux OS runs on your PC without committing. It boots a temporary live session, so files and settings reset on reboot.",
+                                        "Choose Quick Live Test if you just want to test how an official .iso runs on your PC without converting. It boots a temporary live session in RAM, so files and settings reset on reboot.",
                                     )
                                     .size(12.0)
                                     .color(COL_TEXT),
@@ -3816,7 +3711,7 @@ impl WinLuxApp {
 
                     ui.add_space(10.0);
 
-                    // Card 3 — Build your own bundle link
+                    // Card 3 — Zero third-party distro hosting
                     egui::Frame::new()
                         .fill(COL_ELEVATED)
                         .stroke(Stroke::new(1.0_f32, COL_BORDER_STRONG))
@@ -3825,7 +3720,7 @@ impl WinLuxApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("Want a Persistent Bundle that isn't prebuilt yet?")
+                                RichText::new("100% Local Conversion — Zero Hosted Distros")
                                     .size(12.5)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -3834,7 +3729,7 @@ impl WinLuxApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(
-                                        "CachyOS, Ubuntu, Fedora, Nobara, and Bazzite are prebuilt and ready to download in WinLux. To build a persistent bundle for another distro, follow our guide on GitHub:",
+                                        "WinLux never hosts or redistributes modified Linux distributions. You always bring your own official upstream .iso; WinLux only uses a tiny ~50 MB open-source Alpine converter image locally on your machine. Advanced local bundle scripts are also on GitHub:",
                                     )
                                     .size(11.5)
                                     .color(COL_MUTED),
@@ -3853,7 +3748,7 @@ impl WinLuxApp {
                     ui.add(
                         egui::Label::new(
                             RichText::new(
-                                "Unofficial community-built bundles from upstream repos — not affiliated with or endorsed by any distribution. Trademarks belong to their respective owners.",
+                                "WinLux is an independent open-source project, not affiliated with or endorsed by any Linux distribution or Microsoft. All trademarks belong to their respective owners.",
                             )
                             .size(10.0)
                             .color(COL_DIM),
@@ -3949,11 +3844,10 @@ fn render_bundle_download_card(ui: &mut egui::Ui, stats: &BundleDlStats) {
             ui.horizontal(|ui| {
                 let stage_idx = match stats.stage {
                     BundleDlStage::Connecting | BundleDlStage::Downloading => 0,
-                    BundleDlStage::Reassembling => 1,
-                    BundleDlStage::Verifying => 2,
-                    BundleDlStage::Ready => 3,
+                    BundleDlStage::Verifying => 1,
+                    BundleDlStage::Ready => 2,
                 };
-                for (i, label) in ["1. Download", "2. Assemble", "3. Verify SHA-256"]
+                for (i, label) in ["1. Download", "2. Verify SHA-256", "3. Ready"]
                     .iter()
                     .enumerate()
                 {
@@ -4037,7 +3931,6 @@ fn render_bundle_download_card(ui: &mut egui::Ui, stats: &BundleDlStats) {
                 "Measuring...".to_string()
             };
             let size_label = match stats.stage {
-                BundleDlStage::Reassembling => "Assembled:",
                 BundleDlStage::Verifying => "Verified:",
                 _ => "Downloaded:",
             };
