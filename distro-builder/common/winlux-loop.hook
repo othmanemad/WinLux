@@ -1,5 +1,15 @@
 #!/usr/bin/ash
 
+_winlux_mount_host() {
+    local dev="$1" mnt="$2"
+    mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
+    mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$dev" "$mnt" 2>/dev/null && return 0
+    mount -t exfat -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
+    mount -t vfat  -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
+    mount -o rw,noatime "$dev" "$mnt" 2>/dev/null && return 0
+    return 1
+}
+
 run_hook() {
     [ -z "${winlux_loop:-}" ] && return 0
     [ -z "${winlux_host_uuid:-}" ] && return 0
@@ -7,30 +17,56 @@ run_hook() {
     local host_mnt="/winlux_host"
     local root_fs="${winlux_root_fs:-ext4}"
     local host_dev=""
+    local target_norm
+    target_norm="$(printf '%s' "${winlux_host_uuid}" | tr '[:upper:]' '[:lower:]' | tr -d '-')"
     local i=0
 
+    mkdir -p "$host_mnt"
     msg ":: WinLux: waiting for host partition UUID=${winlux_host_uuid}..."
     while [ "$i" -lt 30 ]; do
-        host_dev="$(blkid -U "${winlux_host_uuid}" 2>/dev/null)"
+        host_dev="$(blkid -U "${winlux_host_uuid}" 2>/dev/null || true)"
         if [ -z "$host_dev" ]; then
-            host_dev="$(blkid -t PARTUUID="${winlux_host_uuid}" -o device 2>/dev/null | head -n1)"
+            host_dev="$(blkid -t PARTUUID="${winlux_host_uuid}" -o device 2>/dev/null | head -n1 || true)"
+        fi
+        if [ -z "$host_dev" ]; then
+            local cand u_raw u_norm
+            for cand in $(blkid -o device 2>/dev/null); do
+                u_raw="$(blkid -s UUID -o value "$cand" 2>/dev/null || true)"
+                u_norm="$(printf '%s' "$u_raw" | tr '[:upper:]' '[:lower:]' | tr -d '-')"
+                if [ -n "$u_norm" ] && [ "$u_norm" = "$target_norm" ]; then
+                    host_dev="$cand"
+                    break
+                fi
+            done
         fi
         [ -n "$host_dev" ] && break
         sleep 0.5
         i=$((i + 1))
     done
 
+    # Last-resort fallback: probe all block devices for winlux_loop file path
     if [ -z "$host_dev" ]; then
-        err "WinLux: host partition ${winlux_host_uuid} not found!"
+        msg ":: WinLux: scanning block devices for ${winlux_loop}..."
+        local cand
+        for cand in $(blkid -o device 2>/dev/null); do
+            if _winlux_mount_host "$cand" "$host_mnt"; then
+                if [ -f "${host_mnt}${winlux_loop}" ]; then
+                    host_dev="$cand"
+                    break
+                fi
+                umount "$host_mnt" 2>/dev/null || true
+            fi
+        done
+    fi
+
+    if [ -z "$host_dev" ]; then
+        err "WinLux: host partition ${winlux_host_uuid} (and ${winlux_loop}) not found!"
         return 1
     fi
 
-    mkdir -p "$host_mnt"
-    # Try clean rw NTFS3 mount first; fall back to force if Windows left dirty bit
-    if ! mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$host_dev" "$host_mnt" 2>/dev/null; then
-        msg ":: WinLux: retrying NTFS3 mount with force fallback..."
-        if ! mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$host_dev" "$host_mnt" 2>/dev/null; then
-            err "WinLux: failed to mount ${host_dev} as ntfs3"
+    if ! mountpoint -q "$host_mnt"; then
+        if ! _winlux_mount_host "$host_dev" "$host_mnt"; then
+            err "WinLux: failed to mount ${host_dev} at ${host_mnt}"
             return 1
         fi
     fi

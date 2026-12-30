@@ -125,7 +125,7 @@ pub fn find_bundled_grub_efi() -> Option<PathBuf> {
     dirs.push(PathBuf::from("grub"));
 
     for d in dirs {
-        for name in ["winlux-grubx64.efi", "grubx64.efi"] {
+        for name in ["winlux-grubx64-v2.efi", "winlux-grubx64.efi", "grubx64.efi"] {
             let p = d.join(name);
             if p.is_file() {
                 return Some(p);

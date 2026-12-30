@@ -73,6 +73,7 @@ fi
 
 install -Dm755 "$SCRIPT_DIR/95winlux-loop/module-setup.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/module-setup.sh"
 install -Dm755 "$SCRIPT_DIR/95winlux-loop/winlux-loop-mount.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/winlux-loop-mount.sh"
+install -Dm755 "$SCRIPT_DIR/95winlux-loop/winlux-host-move.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/winlux-host-move.sh"
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py" "$WORK_MNT/usr/local/bin/winlux-firstboot"
 install -Dm644 "$COMMON_DIR/winlux-firstboot.service" "$WORK_MNT/etc/systemd/system/winlux-firstboot.service"
 

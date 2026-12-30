@@ -7,7 +7,10 @@ esac
 
 . /usr/share/initramfs-tools/hook-functions
 
-manual_add_modules ntfs3 loop ext4 btrfs
+manual_add_modules ntfs3 exfat vfat loop ext4 btrfs nvme ahci vmd usb_storage uas sdhci_pci mmc_block
 copy_exec /sbin/blkid /sbin
 copy_exec /sbin/losetup /sbin
 copy_exec /bin/mount /bin
+copy_exec /bin/umount /bin
+copy_exec /usr/bin/tr /bin 2>/dev/null || copy_exec /bin/tr /bin 2>/dev/null || true
+copy_exec /bin/sed /bin 2>/dev/null || true

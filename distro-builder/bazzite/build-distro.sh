@@ -62,6 +62,7 @@ CID=""
 mkdir -p "$WORK_MNT/var/usrlocal/bin"
 install -Dm755 "$FEDORA_MOD_DIR/module-setup.sh"      "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/module-setup.sh"
 install -Dm755 "$FEDORA_MOD_DIR/winlux-loop-mount.sh" "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/winlux-loop-mount.sh"
+install -Dm755 "$FEDORA_MOD_DIR/winlux-host-move.sh"  "$WORK_MNT/usr/lib/dracut/modules.d/95winlux-loop/winlux-host-move.sh"
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py"      "$WORK_MNT/usr/local/bin/winlux-firstboot"
 install -Dm644 "$COMMON_DIR/winlux-firstboot.service" "$WORK_MNT/etc/systemd/system/winlux-firstboot.service"
 

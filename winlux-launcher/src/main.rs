@@ -229,6 +229,32 @@ impl WinLuxApp {
         self.state.distro_name = e.name.clone();
         self.state.hostname = e.default_hostname.clone();
         self.state.size_gib = e.recommended_gib;
+        if official_bundle_tag(&e.id).is_some() {
+            self.state.source_kind = InstallSourceKind::Bundle;
+            self.use_official_bundle_tab = true;
+            let dl_root = self.official_bundle_dl_dir.trim();
+            if !dl_root.is_empty() {
+                let cand = PathBuf::from(dl_root).join(&e.id);
+                let probed = probe_bundle_dir(&cand);
+                if probed.is_ready() {
+                    self.bundle_dir_input = cand.to_string_lossy().to_string();
+                    self.artifacts = probed;
+                    self.bundle_dl_label = "Loaded existing verified bundle".to_string();
+                } else {
+                    self.bundle_dir_input.clear();
+                    self.artifacts = BundleArtifacts::default();
+                    self.bundle_dl_label.clear();
+                }
+            } else {
+                self.bundle_dir_input.clear();
+                self.artifacts = BundleArtifacts::default();
+                self.bundle_dl_label.clear();
+            }
+        } else if self.use_official_bundle_tab {
+            self.state.source_kind = InstallSourceKind::Iso;
+            self.use_official_bundle_tab = false;
+            self.bundle_dl_label.clear();
+        }
     }
 
     fn sync_target_drive_from_folder(&mut self, folder: &str) {
@@ -1663,22 +1689,64 @@ impl WinLuxApp {
             match self.state.source_kind {
                 InstallSourceKind::Bundle if self.use_official_bundle_tab => {
                     if let Some(tag) = official_bundle_tag(&self.state.distro_id) {
+                        let release_url = format!(
+                            "https://github.com/pittyright-sudo/WinLux/releases/tag/{tag}"
+                        );
+                        let workflow_url =
+                            "https://github.com/pittyright-sudo/WinLux/blob/main/.github/workflows/build-bundles.yml";
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!(
-                                    "100% persistent {} install — all files, apps, drivers, and updates save permanently across reboots. Downloads from GitHub Release '{}' with SHA-256 verification.",
-                                    self.state.distro_name, tag
+                                    "Auto-selected official 100% persistent {} bundle — all files, apps, drivers, and updates save permanently across reboots. Just pick a download location below.",
+                                    self.state.distro_name
                                 ))
                                 .size(11.5)
                                 .color(COL_MUTED),
                             )
                             .wrap(),
                         );
+                        ui.add_space(4.0);
+                        egui::Frame::new()
+                            .fill(COL_ELEVATED)
+                            .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Verify source:")
+                                            .size(11.0)
+                                            .strong()
+                                            .color(COL_TEXT),
+                                    );
+                                    ui.hyperlink_to(
+                                        RichText::new(format!("Release & SHA-256 ({tag})"))
+                                            .size(11.0)
+                                            .color(COL_PRIMARY),
+                                        &release_url,
+                                    );
+                                    ui.label(RichText::new("•").size(11.0).color(COL_DIM));
+                                    ui.hyperlink_to(
+                                        RichText::new("Open-source build script")
+                                            .size(11.0)
+                                            .color(COL_PRIMARY),
+                                        workflow_url,
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(
+                                        "Every downloaded file is automatically checked against SHA256SUMS.txt before installation.",
+                                    )
+                                    .size(10.5)
+                                    .color(COL_DIM),
+                                );
+                            });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             let reserve = if cfg!(windows) { 275.0 } else { 165.0 };
                             let edit_w = (ui.available_width() - reserve).max(160.0);
-                            ui.add(
+                            let dl_edit = ui.add(
                                 egui::TextEdit::singleline(&mut self.official_bundle_dl_dir)
                                     .desired_width(edit_w)
                                     .hint_text(
@@ -1688,13 +1756,35 @@ impl WinLuxApp {
                                         .color(COL_DIM),
                                     ),
                             );
+                            if dl_edit.changed() {
+                                let d = self.official_bundle_dl_dir.trim().to_string();
+                                if !d.is_empty() {
+                                    let cand = PathBuf::from(&d).join(&self.state.distro_id);
+                                    let probed = probe_bundle_dir(&cand);
+                                    if probed.is_ready() {
+                                        self.bundle_dir_input = cand.to_string_lossy().to_string();
+                                        self.artifacts = probed;
+                                        self.bundle_dl_label =
+                                            "Loaded existing verified bundle".to_string();
+                                    }
+                                }
+                            }
                             #[cfg(windows)]
                             if ui
                                 .add_enabled(!self.bundle_downloading, ghost_button("Browse Folder"))
                                 .clicked()
                             {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                    self.official_bundle_dl_dir = dir.to_string_lossy().to_string();
+                                    let d = dir.to_string_lossy().to_string();
+                                    self.official_bundle_dl_dir = d.clone();
+                                    let cand = PathBuf::from(&d).join(&self.state.distro_id);
+                                    let probed = probe_bundle_dir(&cand);
+                                    if probed.is_ready() {
+                                        self.bundle_dir_input = cand.to_string_lossy().to_string();
+                                        self.artifacts = probed;
+                                        self.bundle_dl_label =
+                                            "Loaded existing verified bundle".to_string();
+                                    }
                                 }
                             }
                             let can_dl = !self.bundle_downloading

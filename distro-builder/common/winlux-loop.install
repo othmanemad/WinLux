@@ -3,6 +3,8 @@
 build() {
     add_module "loop"
     add_module "ntfs3"
+    add_module "exfat"
+    add_module "vfat"
     add_module "ext4"
     add_module "btrfs"
     add_module "nvme"
@@ -18,6 +20,8 @@ build() {
     add_binary "mount"
     add_binary "umount"
     add_binary "mountpoint"
+    add_binary "tr"
+    add_binary "sed"
 
     add_runscript
 }

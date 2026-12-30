@@ -1022,7 +1022,7 @@ fn download_universal_grub_efi(tx: &Sender<DeployEvent>) -> Result<PathBuf> {
         .map(|d| PathBuf::from(d).join("WinLux"))
         .unwrap_or_else(|_| std::env::temp_dir().join("WinLux"));
     fs::create_dir_all(&cache_dir)?;
-    let dst = cache_dir.join("winlux-grubx64.efi");
+    let dst = cache_dir.join("winlux-grubx64-v2.efi");
     if dst.is_file() && fs::metadata(&dst).map(|m| m.len()).unwrap_or(0) > 100_000 {
         return Ok(dst);
     }

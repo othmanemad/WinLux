@@ -614,16 +614,36 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     };
     let host_uuid = state.host_uuid.as_deref().unwrap_or("HOST_UUID_HERE");
     let loop_rel = state.loop_image_linux_rel_path();
+    let root_param = if manifest.root_uuid.trim().is_empty() {
+        String::new()
+    } else {
+        format!("root=UUID={} ", manifest.root_uuid.trim())
+    };
+    let preamble = "insmod part_gpt\n\
+                    insmod part_msdos\n\
+                    insmod fat\n\
+                    insmod exfat\n\
+                    insmod ntfs\n\
+                    insmod ext2\n\
+                    insmod btrfs\n\
+                    insmod loopback\n\
+                    insmod all_video\n\
+                    set gfxpayload=keep\n\
+                    set timeout=3\n\
+                    set default=0\n";
+    let windows_entry = "\nmenuentry \"Return to Windows Boot Manager\" {\n\
+                         \x20 search --no-floppy --file --set=win_esp /EFI/Microsoft/Boot/bootmgfw.efi\n\
+                         \x20 chainloader ($win_esp)/EFI/Microsoft/Boot/bootmgfw.efi\n\
+                         }\n";
 
     if state.mode == InstallMode::DedicatedDrive {
         return format!(
-            "set timeout=0\n\
-             set default=0\n\
+            "{preamble}\
              menuentry \"WinLux - {name}\" {{\n\
                search --no-floppy --fs-uuid --set=root {root_uuid}\n\
                linux {kernel} root=UUID={root_uuid} rw quiet\n\
                initrd {initrd}\n\
-             }}\n",
+             }}\n{windows_entry}",
             name = state.distro_name,
             root_uuid = manifest.root_uuid,
             kernel = kernel,
@@ -634,15 +654,15 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     if state.secure_boot {
         let efi_dir = state.efi_dir_name();
         return format!(
-            "set timeout=0\n\
-             set default=0\n\
+            "{preamble}\
              menuentry \"WinLux - {name} (Secure Boot)\" {{\n\
                search --no-floppy --file --set=efidev /EFI/{efi_dir}/grub.cfg\n\
-               linux ($efidev)/EFI/{efi_dir}/vmlinuz winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
+               linux ($efidev)/EFI/{efi_dir}/vmlinuz {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
                initrd ($efidev)/EFI/{efi_dir}/initramfs.img\n\
-             }}\n",
+             }}\n{windows_entry}",
             name = state.distro_name,
             efi_dir = efi_dir,
+            root_param = root_param,
             host_uuid = host_uuid,
             loop_rel = loop_rel,
             fs = state.root_fs,
@@ -650,18 +670,19 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     }
 
     format!(
-        "set timeout=0\n\
-         set default=0\n\
+        "{preamble}\
          menuentry \"WinLux - {name}\" {{\n\
            search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+           if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"{loop_rel}\"; fi\n\
            loopback loop0 ($host){loop_rel}\n\
            set root=(loop0)\n\
-           linux {kernel} winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
+           linux {kernel} {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
            initrd {initrd}\n\
-         }}\n",
+         }}\n{windows_entry}",
         name = state.distro_name,
         host_uuid = host_uuid,
         loop_rel = loop_rel,
+        root_param = root_param,
         fs = state.root_fs,
         kernel = kernel,
         initrd = initrd,
@@ -685,21 +706,38 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
     };
 
     let header = format!(
-        "set timeout=5\n\
+        "insmod part_gpt\n\
+         insmod part_msdos\n\
+         insmod fat\n\
+         insmod exfat\n\
+         insmod ntfs\n\
+         insmod iso9660\n\
+         insmod loopback\n\
+         insmod all_video\n\
+         set gfxpayload=keep\n\
+         set timeout=5\n\
          set default=0\n\
          set iso_path=\"{iso_rel}\"\n\
          export iso_path\n"
     );
+    let search_host = format!(
+        "  search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+           if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"$iso_path\"; fi\n"
+    );
+    let windows_entry = "\nmenuentry \"Return to Windows Boot Manager\" {\n\
+                         \x20 search --no-floppy --file --set=win_esp /EFI/Microsoft/Boot/bootmgfw.efi\n\
+                         \x20 chainloader ($win_esp)/EFI/Microsoft/Boot/bootmgfw.efi\n\
+                         }\n";
 
     match effective {
         IsoBootPreset::LoopbackCfg | IsoBootPreset::Auto => format!(
             "{header}\
              menuentry \"WinLux - {name} (ISO)\" {{\n\
-               search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+             {search_host}\
                loopback loop ($host)$iso_path\n\
                set root=(loop)\n\
                configfile /boot/grub/loopback.cfg\n\
-             }}\n",
+             }}\n{windows_entry}",
             name = state.distro_name,
         ),
         IsoBootPreset::UbuntuCasper => {
@@ -708,11 +746,11 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
             format!(
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
-                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                 {search_host}\
                    loopback loop ($host)$iso_path\n\
                    linux (loop){kernel} boot=casper iso-scan/filename=$iso_path quiet splash ---\n\
                    initrd (loop){initrd}\n\
-                 }}\n",
+                 }}\n{windows_entry}",
                 name = state.distro_name,
             )
         }
@@ -728,11 +766,11 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
             format!(
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
-                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                 {search_host}\
                    loopback loop ($host)$iso_path\n\
                    linux (loop){kernel} img_dev=/dev/disk/by-uuid/{host_uuid} img_loop=$iso_path archisobasedir=arch cow_spacesize=4G quiet\n\
                    initrd (loop){initrd}\n\
-                 }}\n",
+                 }}\n{windows_entry}",
                 name = state.distro_name,
             )
         }
@@ -753,11 +791,11 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
             format!(
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
-                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                 {search_host}\
                    loopback loop ($host)$iso_path\n\
                    linux (loop){kernel} iso-scan/filename=$iso_path root=live:CDLABEL={vol_label} rd.live.image quiet\n\
                    initrd (loop){initrd}\n\
-                 }}\n",
+                 }}\n{windows_entry}",
                 name = state.distro_name,
             )
         }
@@ -767,11 +805,11 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
             format!(
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
-                   search --no-floppy --fs-uuid --set=host {host_uuid}\n\
+                 {search_host}\
                    loopback loop ($host)$iso_path\n\
                    linux (loop){kernel} boot=live findiso=$iso_path components quiet splash\n\
                    initrd (loop){initrd}\n\
-                 }}\n",
+                 }}\n{windows_entry}",
                 name = state.distro_name,
             )
         }
@@ -864,11 +902,15 @@ mod tests {
         let unsigned = generate_grub_cfg(&s, &m);
         assert!(unsigned.contains("loopback loop0 ($host)/WinLux/cachyos/cachyos.img"));
         assert!(unsigned.contains("winlux_host_uuid=AABBCCDD11223344"));
+        assert!(unsigned.contains("root=UUID=12345678-1234-1234-1234-1234567890ab"));
+        assert!(unsigned.contains("search --no-floppy --file --set=host \"/WinLux/cachyos/cachyos.img\""));
+        assert!(unsigned.contains("Return to Windows Boot Manager"));
 
         s.secure_boot = true;
         let signed = generate_grub_cfg(&s, &m);
         assert!(signed.contains("/EFI/WinLux-cachyos/vmlinuz"));
         assert!(signed.contains("/EFI/WinLux-cachyos/initramfs.img"));
+        assert!(signed.contains("Return to Windows Boot Manager"));
     }
 
     #[test]

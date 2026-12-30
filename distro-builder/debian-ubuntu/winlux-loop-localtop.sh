@@ -7,6 +7,17 @@ esac
 
 . /scripts/functions
 
+_winlux_mount_host() {
+  _dev="$1"
+  _mnt="$2"
+  mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -t exfat -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -t vfat  -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
+  mount -o rw,noatime "$_dev" "$_mnt" 2>/dev/null && return 0
+  return 1
+}
+
 HOST_UUID=""
 LOOP_REL=""
 ROOT_FS="ext4"
@@ -21,26 +32,52 @@ done
 [ -z "$HOST_UUID" ] && exit 0
 [ -z "$LOOP_REL" ] && exit 0
 
-modprobe ntfs3 2>/dev/null || true
-modprobe loop 2>/dev/null || true
+for mod in ntfs3 exfat vfat loop nvme ahci vmd usb_storage uas; do
+  modprobe "$mod" 2>/dev/null || true
+done
 
+TARGET_NORM="$(printf '%s' "$HOST_UUID" | tr '[:upper:]' '[:lower:]' | tr -d '-')"
 HOST_DEV=""
+mkdir -p /winlux_host
+
 i=0
 while [ "$i" -lt 30 ]; do
   HOST_DEV="$(blkid -U "$HOST_UUID" 2>/dev/null || true)"
   [ -z "$HOST_DEV" ] && HOST_DEV="$(blkid -t PARTUUID="$HOST_UUID" -o device 2>/dev/null | head -n1 || true)"
+  if [ -z "$HOST_DEV" ]; then
+    for cand in $(blkid -o device 2>/dev/null); do
+      u_raw="$(blkid -s UUID -o value "$cand" 2>/dev/null || true)"
+      u_norm="$(printf '%s' "$u_raw" | tr '[:upper:]' '[:lower:]' | tr -d '-')"
+      if [ -n "$u_norm" ] && [ "$u_norm" = "$TARGET_NORM" ]; then
+        HOST_DEV="$cand"
+        break
+      fi
+    done
+  fi
   [ -n "$HOST_DEV" ] && break
   sleep 0.5
   i=$((i + 1))
 done
 
+# Fallback: probe all partitions for the loop file path
 if [ -z "$HOST_DEV" ]; then
-  panic "WinLux: host NTFS partition ${HOST_UUID} not found!"
+  for cand in $(blkid -o device 2>/dev/null); do
+    if _winlux_mount_host "$cand" /winlux_host; then
+      if [ -f "/winlux_host${LOOP_REL}" ]; then
+        HOST_DEV="$cand"
+        break
+      fi
+      umount /winlux_host 2>/dev/null || true
+    fi
+  done
 fi
 
-mkdir -p /winlux_host
-if ! mount -t ntfs3 -o rw,noatime,iocharset=utf8 "$HOST_DEV" /winlux_host 2>/dev/null; then
-  mount -t ntfs3 -o rw,force,noatime,iocharset=utf8 "$HOST_DEV" /winlux_host || panic "WinLux: failed to mount ${HOST_DEV}"
+if [ -z "$HOST_DEV" ]; then
+  panic "WinLux: host partition ${HOST_UUID} (and ${LOOP_REL}) not found!"
+fi
+
+if ! grep -q " /winlux_host " /proc/mounts 2>/dev/null; then
+  _winlux_mount_host "$HOST_DEV" /winlux_host || panic "WinLux: failed to mount ${HOST_DEV}"
 fi
 
 IMG_PATH="/winlux_host${LOOP_REL}"
