@@ -24,10 +24,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== [Test 1/5] Building synthetic Debian live ISO with real kernel & initramfs-tools ==="
-mkdir -p "$WORK/rootfs" "$WORK/iso_stage/live" "$WORK/mnt_esp" "$WORK/mnt_ntfs" "$WORK/mnt_verify"
+echo "=== [Test 1/5] Building synthetic Ubuntu 24.04 live ISO with real kernel (ntfs3) & initramfs-tools ==="
+mkdir -p "$WORK/rootfs" "$WORK/iso_stage/casper" "$WORK/mnt_esp" "$WORK/mnt_ntfs" "$WORK/mnt_verify"
 
-debootstrap --variant=minbase --arch=amd64 bookworm "$WORK/rootfs" http://deb.debian.org/debian/
+debootstrap --variant=minbase --arch=amd64 noble "$WORK/rootfs" http://archive.ubuntu.com/ubuntu/
+cat > "$WORK/rootfs/etc/apt/sources.list" <<'APT_EOF'
+deb http://archive.ubuntu.com/ubuntu/ noble main restricted universe
+deb http://archive.ubuntu.com/ubuntu/ noble-updates main restricted universe
+APT_EOF
 mount --bind /dev  "$WORK/rootfs/dev"
 mount --bind /proc "$WORK/rootfs/proc"
 mount --bind /sys  "$WORK/rootfs/sys"
@@ -35,7 +39,7 @@ mount --bind /sys  "$WORK/rootfs/sys"
 chroot "$WORK/rootfs" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
   apt-get update
   apt-get install -y --no-install-recommends \
-    linux-image-amd64 initramfs-tools systemd-sysv sudo passwd util-linux kmod
+    linux-image-generic initramfs-tools systemd-sysv sudo passwd util-linux kmod
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 '
@@ -84,7 +88,7 @@ chroot "$WORK/rootfs" systemctl enable winlux-boot2-verify.service
 
 umount -l "$WORK/rootfs/sys" "$WORK/rootfs/proc" "$WORK/rootfs/dev" || true
 
-mksquashfs "$WORK/rootfs" "$WORK/iso_stage/live/filesystem.squashfs" -comp zstd -Xcompression-level 3 -noappend
+mksquashfs "$WORK/rootfs" "$WORK/iso_stage/casper/filesystem.squashfs" -comp zstd -Xcompression-level 3 -noappend
 xorriso -as mkisofs -o "$WORK/test-debian.iso" -V "WINLUX_TEST_ISO" "$WORK/iso_stage"
 
 echo "=== [Test 2/5] Creating GPT virtual disk (128 MiB FAT32 ESP + 3 GiB NTFS Windows drive) ==="
