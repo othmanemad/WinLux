@@ -124,3 +124,10 @@ A WinLux-compatible bundle directory contains:
   "initramfs": "/boot/initramfs-linux-cachyos.img"
 }
 ```
+
+## Legal, Upstream Sources & Trademarks
+
+- All bundles produced by these scripts are **unofficial, reproducible builds** assembled directly from upstream open-source repositories — not affiliated with, sponsored by, or endorsed by any distribution or trademark holder.
+- All product names, trademarks, and logos (Arch Linux, CachyOS, Ubuntu, Debian, Fedora, Nobara, Bazzite, Universal Blue, Windows, etc.) belong to their respective owners and are used for identification only.
+- Packages inside generated images remain subject to their respective upstream open-source licenses (GPLv2/v3, LGPL, MIT, Apache-2.0, BSD, etc.), with corresponding source available from each distribution's official upstream repositories.
+- If you redistribute modified images publicly, review each distribution's trademark policy (for example, removing official distribution branding where required).

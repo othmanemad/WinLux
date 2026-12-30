@@ -236,6 +236,14 @@ cd distro-builder/arch-cachyos
 - **Linux Kernel (`ntfs3`) & Live-Boot Ecosystems** — native in-kernel `ntfs3` support and upstream live-boot standards (`loopback.cfg`, Casper, `archiso`, Dracut Live, Debian Live).
 - **Open-Source Rust Crates** — [egui / eframe](https://github.com/emilk/egui), [rfd](https://github.com/PolyMeilex/rfd), [serde](https://serde.rs/), and [zstd](https://github.com/facebook/zstd).
 
+## Legal, Licensing & Trademarks
+
+- **No Affiliation / Trademark Notice:** WinLux is an independent open-source project and is **not** affiliated with, sponsored by, or endorsed by Microsoft, Canonical (Ubuntu), Red Hat / Fedora Project, Arch Linux, CachyOS, Nobara Project, Universal Blue / Bazzite, Debian, Linux Mint, or any other operating system or distribution. All product names, trademarks, and logos belong to their respective owners and are used solely for identification and compatibility purposes.
+- **Unofficial Persistent Bundles:** Prebuilt `.img.zst` persistent bundles published via WinLux are **unofficial, reproducible community builds** assembled automatically from official upstream package repositories using the open-source scripts in [`distro-builder/`](distro-builder/) and [`.github/workflows/build-bundles.yml`](.github/workflows/build-bundles.yml).
+- **Upstream Open-Source Licenses:** All software packages contained inside any persistent bundle remain licensed under their respective upstream open-source licenses (GPLv2/v3, LGPL, MIT, Apache-2.0, BSD, etc.). Corresponding source code is hosted and maintained by each package's upstream project and distribution repository.
+- **Bring Your Own Image / Self-Build:** You can always boot official upstream `.iso` images directly or build your own persistent bundles locally or in your own GitHub Actions fork using `distro-builder/`.
+- **No Warranty:** WinLux and its scripts are provided **"AS IS"** without warranty of any kind, express or implied, under the MIT License.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

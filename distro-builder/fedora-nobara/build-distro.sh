@@ -68,13 +68,13 @@ if [[ "$DISTRO" == "fedora" ]]; then
   )
 else
   BASE_PKGS+=(
-    plasma-desktop breeze breeze-gtk sddm sddm-breeze konsole dolphin
+    plasma-desktop plasma-breeze breeze-gtk sddm sddm-breeze konsole dolphin
     plasma-nm plasma-pa bluedevil powerdevil kscreen
     kate ark gwenview spectacle xdg-desktop-portal-kde polkit-kde
   )
 fi
 
-dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 --setopt=install_weak_deps=False install "${BASE_PKGS[@]}"
+dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 --setopt=install_weak_deps=False --skip-unavailable install "${BASE_PKGS[@]}"
 
 if [[ "$DISTRO" == "nobara" ]]; then
   # Install Nobara repos & gaming kernel if reachable

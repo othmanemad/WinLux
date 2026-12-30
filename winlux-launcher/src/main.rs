@@ -1952,6 +1952,16 @@ impl WinLuxApp {
                                     .size(10.5)
                                     .color(COL_DIM),
                                 );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Unofficial community-built bundles from upstream repos — not affiliated with or endorsed by any distribution. Trademarks belong to their respective owners.",
+                                        )
+                                        .size(10.0)
+                                        .color(COL_DIM),
+                                    )
+                                    .wrap(),
+                                );
                             });
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -3840,6 +3850,17 @@ impl WinLuxApp {
 
                     ui.add_space(14.0);
 
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Unofficial community-built bundles from upstream repos — not affiliated with or endorsed by any distribution. Trademarks belong to their respective owners.",
+                            )
+                            .size(10.0)
+                            .color(COL_DIM),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
                     // Footer buttons
                     ui.horizontal(|ui| {
                         if ui.add(ghost_button("Open Install Distro")).clicked() {
