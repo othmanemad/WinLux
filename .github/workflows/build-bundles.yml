@@ -74,7 +74,7 @@ jobs:
               docker run --rm --privileged \
                 -v "$PWD:/work" -w /work \
                 fedora:41 bash -euo pipefail -c "
-                  dnf -y install dnf-plugins-core grub2-tools grub2-efi-x64-modules zstd e2fsprogs dosfstools python3 util-linux
+                  dnf -y install dnf-plugins-core grub2-tools grub2-tools-extra grub2-efi-x64-modules zstd e2fsprogs dosfstools python3 util-linux
                   ./distro-builder/fedora-nobara/build-distro.sh --distro ${{ matrix.distro }} --size-gib 24 --zstd-level 15 --out /work/out-${{ matrix.distro }}
                 "
               ;;
@@ -117,13 +117,8 @@ jobs:
           NOTES="## WinLux Official Persistent Bundle — ${{ matrix.distro }}\n\n100% persistent \`ext4\` loop-image bundle (all files, apps, drivers, and updates save permanently across reboots).\n\nBuilt on $(date -u +%Y-%m-%dT%H:%M:%SZ) from \`${{ github.sha }}\`.\n\nUse **Official Persistent Bundle** inside WinLux Step 1 to download and verify this bundle automatically."
           printf "%b\n" "$NOTES" > "/tmp/${TAG}-notes.md"
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa "$TAG" -m "Persistent bundle ${{ matrix.distro }}"
-          git push origin "$TAG" --force
-
           gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 \
-            && gh release edit "$TAG" -R "${{ github.repository }}" --title "WinLux Persistent Bundle — ${{ matrix.distro }}" --prerelease --notes-file "/tmp/${TAG}-notes.md" \
-            || gh release create "$TAG" -R "${{ github.repository }}" --title "WinLux Persistent Bundle — ${{ matrix.distro }}" --prerelease --notes-file "/tmp/${TAG}-notes.md"
+            && gh release edit "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "WinLux Persistent Bundle — ${{ matrix.distro }}" --prerelease --notes-file "/tmp/${TAG}-notes.md" \
+            || gh release create "$TAG" -R "${{ github.repository }}" --target "${{ github.sha }}" --title "WinLux Persistent Bundle — ${{ matrix.distro }}" --prerelease --notes-file "/tmp/${TAG}-notes.md"
 
           gh release upload "$TAG" -R "${{ github.repository }}" --clobber "$PWD/out-${{ matrix.distro }}/upload/"*

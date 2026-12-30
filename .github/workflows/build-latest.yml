@@ -113,19 +113,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "latest-main"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa $tag -m "Rolling build from ${{ github.sha }}"
-          git push origin $tag --force
-
           gh release view $tag -R "${{ github.repository }}" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag -R "${{ github.repository }}" `
+              --target "${{ github.sha }}" `
               --title "WinLux Latest (main @ $("${{ github.sha }}".Substring(0, 7)))" `
               --prerelease `
               --notes-file "dist/NOTES.md"
           } else {
             gh release create $tag -R "${{ github.repository }}" `
+              --target "${{ github.sha }}" `
               --title "WinLux Latest (main @ $("${{ github.sha }}".Substring(0, 7)))" `
               --prerelease `
               --notes-file "dist/NOTES.md"
