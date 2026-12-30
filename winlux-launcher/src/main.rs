@@ -1959,7 +1959,7 @@ impl WinLuxApp {
                         ui.checkbox(
                             &mut self.state.iso_allocate_storage,
                             format!(
-                                "Allocate persistent storage container ({}-storage.img)",
+                                "Reserve extra storage file ({}-storage.img — format & mount in Linux)",
                                 self.state.distro_id
                             ),
                         );
@@ -2795,8 +2795,12 @@ impl WinLuxApp {
                             "Windows Fast Startup uses hybrid hibernation, leaving your NTFS drive in a dirty state that Linux refuses to mount read-write. Secure Boot blocks stock Linux ISOs and unsigned GRUB loaders — turn it OFF in UEFI/BIOS before booting.",
                         ),
                         (
+                            "Does WinLux save my files and installed apps across reboots?",
+                            "Yes in WinLux Bundle (.img.zst) mode — your full Linux system, files, apps, drivers, and updates live inside a single persistent ext4/btrfs image (<distro>.img) and stay saved across every reboot. In standard .iso mode, the distro boots its read-only live session/installer (just like a live USB), so RAM changes reset on reboot unless you install onto a secondary drive or format & mount the optional <id>-storage.img file inside Linux.",
+                        ),
+                        (
                             "What is the difference between an ISO image and a WinLux Bundle (.img.zst)?",
-                            "An ISO image (.iso) is the official live/installer image downloaded straight from a distro's website (fastest way to start; optionally pairs with a sparse storage container). A WinLux Bundle (.img.zst) is a prebuilt persistent root filesystem image with first-boot user/hostname setup and auto-run post-install scripts.",
+                            "A WinLux Bundle (.img.zst) is a full persistent Linux install inside one loop file — everything saves automatically across reboots, with first-boot user setup and auto-run post-install scripts. An ISO image (.iso) is the official live/installer image downloaded straight from a distro's website (fastest way to try hardware on bare metal or install to a spare drive; changes in the live session do not auto-save).",
                         ),
                         (
                             "How is WinLux different from Ventoy or a Live USB?",
