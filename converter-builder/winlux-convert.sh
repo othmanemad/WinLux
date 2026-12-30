@@ -572,18 +572,20 @@ if [ "$USER_NAME" != "liveuser" ] && id liveuser >/dev/null 2>&1; then
   userdel -r liveuser 2>/dev/null || true
 fi
 
-GROUPS=""
+# NOTE: do not name this GROUPS. bash (/bin/sh on Arch and Fedora) reserves that name and
+# silently ignores assignments, so useradd would receive -G 0 and the user would miss wheel.
+USER_GROUPS=""
 for g in wheel sudo video audio input network lp plugdev storage render; do
   if grep -q "^${g}:" /etc/group 2>/dev/null; then
-    GROUPS="${GROUPS:+${GROUPS},}${g}"
+    USER_GROUPS="${USER_GROUPS:+${USER_GROUPS},}${g}"
   fi
 done
 
 if ! id "$USER_NAME" >/dev/null 2>&1; then
   SHELL_BIN="/bin/bash"
   [ -x "$SHELL_BIN" ] || SHELL_BIN="/bin/sh"
-  if [ -n "$GROUPS" ]; then
-    useradd -m -s "$SHELL_BIN" -G "$GROUPS" "$USER_NAME"
+  if [ -n "$USER_GROUPS" ]; then
+    useradd -m -s "$SHELL_BIN" -G "$USER_GROUPS" "$USER_NAME"
   else
     useradd -m -s "$SHELL_BIN" "$USER_NAME"
   fi

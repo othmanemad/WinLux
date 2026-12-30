@@ -345,6 +345,11 @@ grep -qx "PERSISTED_BY_BOOT2_OK" "$WORK/mnt_verify/home/winluxtest/persisted-ok.
 grep -q "nodiscard" "$WORK/mnt_verify/etc/fstab" \
   || { echo "ERROR: /etc/fstab missing nodiscard option"; exit 1; }
 
+grep -qE '^(wheel|sudo):([^:]*:){2}(.*,)?winluxtest(,|$)' "$WORK/mnt_verify/etc/group" \
+  || { echo "ERROR: winluxtest is not in wheel or sudo, so sudo would be denied!"; exit 1; }
+! grep -qE '^root:([^:]*:){2}(.*,)?winluxtest(,|$)' "$WORK/mnt_verify/etc/group" \
+  || { echo "ERROR: winluxtest was wrongly added to the root group!"; exit 1; }
+
 if [[ "$DISTRO_FAMILY" = "arch" ]]; then
   [[ ! -f "$WORK/mnt_verify/etc/mkinitcpio.conf.d/archiso.conf" ]] \
     || { echo "ERROR: archiso.conf was not stripped!"; exit 1; }
