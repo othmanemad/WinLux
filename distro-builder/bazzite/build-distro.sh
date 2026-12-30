@@ -70,11 +70,21 @@ mkdir -p "$WORK_MNT/boot"
 KVER="$(ls "$WORK_MNT/usr/lib/modules" | sort -V | tail -n1)"
 cp -f "$WORK_MNT/usr/lib/modules/${KVER}/vmlinuz" "$WORK_MNT/boot/vmlinuz-${KVER}"
 
+# Disable SELinux in loop ext4 image (extracted on Ubuntu without security.selinux xattrs)
+rm -f "$WORK_MNT/etc/selinux/config"
+mkdir -p "$WORK_MNT/etc/selinux"
+cat > "$WORK_MNT/etc/selinux/config" <<'SELINUX_EOF'
+SELINUX=disabled
+SELINUXTYPE=targeted
+SELINUX_EOF
+
 mount --bind /dev "$WORK_MNT/dev"
 mount --bind /proc "$WORK_MNT/proc"
 mount --bind /sys "$WORK_MNT/sys"
 
 chroot "$WORK_MNT" bash -euo pipefail -c "
+  systemctl enable NetworkManager.service || true
+  systemctl enable bluetooth.service || true
   systemctl enable winlux-firstboot.service || true
   dracut --force --add winlux-loop '/boot/initramfs-${KVER}.img' '$KVER'
 "

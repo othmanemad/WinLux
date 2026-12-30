@@ -67,18 +67,20 @@ mount --bind /sys "$WORK_MNT/sys"
 
 install -Dm755 "$SCRIPT_DIR/winlux-loop-initramfs.hook" "$WORK_MNT/etc/initramfs-tools/hooks/winlux-loop"
 install -Dm755 "$SCRIPT_DIR/winlux-loop-localtop.sh"    "$WORK_MNT/etc/initramfs-tools/scripts/local-top/winlux-loop"
+install -Dm755 "$SCRIPT_DIR/winlux-host-move.sh"       "$WORK_MNT/etc/initramfs-tools/scripts/local-bottom/winlux-host-move"
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py"        "$WORK_MNT/usr/local/bin/winlux-firstboot"
 install -Dm644 "$COMMON_DIR/winlux-firstboot.service"   "$WORK_MNT/etc/systemd/system/winlux-firstboot.service"
 
-PKGS="linux-generic initramfs-tools systemd-sysv network-manager sudo python3 curl mesa-vulkan-drivers vulkan-tools"
+PKGS="linux-generic linux-firmware initramfs-tools systemd-sysv network-manager wpasupplicant bluez pipewire-pulse wireplumber sudo python3 curl mesa-vulkan-drivers vulkan-tools"
 if [[ "$DESKTOP" == "desktop" ]]; then
-  PKGS="$PKGS ubuntu-desktop-minimal gdm3 gnome-terminal"
+  PKGS="$PKGS ubuntu-desktop-minimal gdm3 gnome-terminal gnome-text-editor network-manager-gnome file-roller eog"
 fi
 
 chroot "$WORK_MNT" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c "
   apt-get update
   apt-get install -y --no-install-recommends $PKGS
   systemctl enable NetworkManager.service winlux-firstboot.service
+  systemctl enable bluetooth.service || true
   if systemctl list-unit-files gdm3.service >/dev/null 2>&1; then
     systemctl enable gdm3.service
   fi

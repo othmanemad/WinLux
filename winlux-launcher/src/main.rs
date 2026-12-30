@@ -130,6 +130,7 @@ struct WinLuxApp {
     update_available: Option<String>,
     update_status: String,
     show_startup_guide: bool,
+    show_linux_password: bool,
 }
 
 impl WinLuxApp {
@@ -227,6 +228,7 @@ impl WinLuxApp {
             update_available: None,
             update_status: String::new(),
             show_startup_guide: true,
+            show_linux_password: false,
         };
         app.start_background_update_check(false);
         app
@@ -2806,6 +2808,32 @@ impl WinLuxApp {
                         .show(ui, |ui| {
                             ui.label("Username:");
                             ui.text_edit_singleline(&mut self.state.username);
+                            ui.end_row();
+                            ui.label("Password:");
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.state.password)
+                                            .password(!self.show_linux_password)
+                                            .desired_width(180.0),
+                                    );
+                                    let toggle_lbl = if self.show_linux_password {
+                                        "Hide"
+                                    } else {
+                                        "Show"
+                                    };
+                                    if ui.add(ghost_button(toggle_lbl)).clicked() {
+                                        self.show_linux_password = !self.show_linux_password;
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(
+                                        "Used for Linux login and sudo (auto-cleared from install.json after first boot)",
+                                    )
+                                    .size(10.5)
+                                    .color(COL_DIM),
+                                );
+                            });
                             ui.end_row();
                             ui.label("Hostname:");
                             ui.text_edit_singleline(&mut self.state.hostname);

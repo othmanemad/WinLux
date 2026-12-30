@@ -55,11 +55,23 @@ LOOP_DEV="$(losetup -f --show "$RAW_IMG")"
 mkfs.ext4 -F -O ^orphan_file -L "WINLUX_${DISTRO^^}" "$LOOP_DEV"
 mount -o noatime "$LOOP_DEV" "$WORK_MNT"
 
-BASE_PKGS=(kernel systemd dracut dnf5 NetworkManager sudo python3 curl mesa-dri-drivers mesa-vulkan-drivers vulkan-tools)
+BASE_PKGS=(
+  kernel systemd dracut dnf5 NetworkManager NetworkManager-wifi wpa_supplicant bluez
+  linux-firmware sudo python3 curl xdg-utils firefox
+  pipewire wireplumber pipewire-pulseaudio pipewire-alsa
+  mesa-dri-drivers mesa-vulkan-drivers mesa-va-drivers vulkan-tools
+)
 if [[ "$DISTRO" == "fedora" ]]; then
-  BASE_PKGS+=(gnome-shell gdm gnome-terminal nautilus)
+  BASE_PKGS+=(
+    gnome-shell gdm gnome-terminal nautilus
+    gnome-control-center gnome-text-editor gnome-software xdg-desktop-portal-gnome
+  )
 else
-  BASE_PKGS+=(plasma-desktop sddm konsole dolphin pipewire wireplumber)
+  BASE_PKGS+=(
+    plasma-desktop breeze breeze-gtk sddm sddm-breeze konsole dolphin
+    plasma-nm plasma-pa bluedevil powerdevil kscreen
+    kate ark gwenview spectacle xdg-desktop-portal-kde polkit-kde
+  )
 fi
 
 dnf -y --use-host-config --installroot="$WORK_MNT" --releasever=41 --setopt=install_weak_deps=False install "${BASE_PKGS[@]}"
@@ -77,13 +89,24 @@ install -Dm755 "$SCRIPT_DIR/95winlux-loop/winlux-host-move.sh" "$WORK_MNT/usr/li
 install -Dm755 "$COMMON_DIR/winlux-firstboot.py" "$WORK_MNT/usr/local/bin/winlux-firstboot"
 install -Dm644 "$COMMON_DIR/winlux-firstboot.service" "$WORK_MNT/etc/systemd/system/winlux-firstboot.service"
 
+# Disable SELinux in loop ext4 image (built on Ubuntu without security.selinux xattrs)
+rm -f "$WORK_MNT/etc/selinux/config"
+mkdir -p "$WORK_MNT/etc/selinux"
+cat > "$WORK_MNT/etc/selinux/config" <<'SELINUX_EOF'
+SELINUX=disabled
+SELINUXTYPE=targeted
+SELINUX_EOF
+
 mount --bind /dev "$WORK_MNT/dev"
 mount --bind /proc "$WORK_MNT/proc"
 mount --bind /sys "$WORK_MNT/sys"
 
 chroot "$WORK_MNT" bash -euo pipefail -c '
   systemctl enable NetworkManager.service winlux-firstboot.service
+  systemctl enable bluetooth.service || true
   if systemctl list-unit-files sddm.service >/dev/null 2>&1; then
+    mkdir -p /etc/sddm.conf.d
+    printf "[Theme]\nCurrent=breeze\n" > /etc/sddm.conf.d/10-winlux.conf
     systemctl enable sddm.service
   elif systemctl list-unit-files gdm.service >/dev/null 2>&1; then
     systemctl enable gdm.service

@@ -58,12 +58,29 @@ if [[ "$DISTRO" == "cachyos" ]]; then
     fi
   done
   PKGS=("${NEW_PKGS[@]}")
-  PKGS+=(mesa vulkan-radeon vulkan-intel pipewire wireplumber pipewire-jack iptables sudo archlinux-keyring)
+  PKGS+=(
+    linux-firmware sof-firmware amd-ucode intel-ucode
+    mesa vulkan-radeon vulkan-intel vulkan-mesa-layers libva-mesa-driver
+    xf86-video-amdgpu xf86-video-ati xf86-video-nouveau
+    wpa_supplicant iwd wireless-regdb bluez bluez-utils
+    pipewire wireplumber pipewire-alsa pipewire-pulse pipewire-jack
+    iptables sudo archlinux-keyring
+  )
 fi
 
 case "$DESKTOP" in
-  kde)     PKGS+=(plasma-desktop sddm konsole dolphin xdg-utils noto-fonts-emoji qt6-multimedia-ffmpeg) ;;
-  gnome)   PKGS+=(gnome gdm) ;;
+  kde)
+    PKGS+=(
+      plasma-desktop breeze breeze-gtk kde-gtk-config
+      sddm sddm-kcm
+      plasma-nm plasma-pa bluedevil powerdevil kscreen kinfocenter kio-extras
+      xdg-desktop-portal xdg-desktop-portal-kde polkit-kde-agent
+      plasma-systemmonitor kwalletmanager
+      konsole dolphin kate firefox ark gwenview spectacle discover
+      xdg-utils noto-fonts noto-fonts-emoji ttf-dejavu qt6-multimedia-ffmpeg
+    )
+    ;;
+  gnome)   PKGS+=(gnome gdm firefox) ;;
   minimal) ;;
   *) echo "Unsupported --desktop: $DESKTOP" >&2; exit 2 ;;
 esac
@@ -171,7 +188,10 @@ echo 'HOOKS=(base udev autodetect microcode modconf block winlux-loop filesystem
 
 arch-chroot "$WORK_MNT" bash -euo pipefail -c '
   systemctl enable NetworkManager.service winlux-firstboot.service
+  systemctl enable bluetooth.service || true
   if systemctl list-unit-files sddm.service >/dev/null 2>&1; then
+    mkdir -p /etc/sddm.conf.d
+    printf "[Theme]\nCurrent=breeze\n" > /etc/sddm.conf.d/10-winlux.conf
     systemctl enable sddm.service
   elif systemctl list-unit-files gdm.service >/dev/null 2>&1; then
     systemctl enable gdm.service

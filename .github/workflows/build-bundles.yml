@@ -62,7 +62,7 @@ jobs:
                 -v "$PWD:/work" -w /work \
                 archlinux:latest bash -euo pipefail -c '
                   pacman -Sy --noconfirm arch-install-scripts grub zstd e2fsprogs btrfs-progs dosfstools curl tar xz python
-                  ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 20 --zstd-level 15 --out /work/out-cachyos
+                  ./distro-builder/arch-cachyos/build-distro.sh --distro cachyos --desktop kde --size-gib 24 --zstd-level 15 --out /work/out-cachyos
                 '
               ;;
             ubuntu)
@@ -75,7 +75,7 @@ jobs:
                 -v "$PWD:/work" -w /work \
                 fedora:41 bash -euo pipefail -c "
                   dnf -y install dnf-plugins-core grub2-tools grub2-tools-extra grub2-efi-x64-modules zstd e2fsprogs dosfstools python3 util-linux
-                  ./distro-builder/fedora-nobara/build-distro.sh --distro ${{ matrix.distro }} --size-gib 24 --zstd-level 15 --out /work/out-${{ matrix.distro }}
+                  ./distro-builder/fedora-nobara/build-distro.sh --distro ${{ matrix.distro }} --size-gib 26 --zstd-level 15 --out /work/out-${{ matrix.distro }}
                 "
               ;;
             bazzite)

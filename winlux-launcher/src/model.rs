@@ -247,6 +247,8 @@ pub fn compute_storage_bounds(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinuxSection {
     pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub password: String,
     pub hostname: String,
     pub timezone: String,
     pub keymap: String,
@@ -334,6 +336,7 @@ pub struct WinLuxState {
     pub size_gib: u64,
     pub root_fs: String,
     pub username: String,
+    pub password: String,
     pub hostname: String,
     pub timezone: String,
     pub keymap: String,
@@ -367,10 +370,11 @@ impl WinLuxState {
             size_gib: rec_gib,
             root_fs: "ext4".to_string(),
             username: "linuxuser".to_string(),
+            password: "winlux".to_string(),
             hostname: default_hostname.to_string(),
             timezone: "America/New_York".to_string(),
             keymap: "us".to_string(),
-            autologin: false,
+            autologin: true,
             add_desktop_icon: true,
             secure_boot: false,
             host_uuid: None,
@@ -480,6 +484,9 @@ impl WinLuxState {
                 if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                     errs.push("Hostname may contain only letters, digits, and hyphens.".to_string());
                 }
+                if self.password.is_empty() || self.password.contains(['\n', '\r']) {
+                    errs.push("Linux password cannot be empty or contain newlines.".to_string());
+                }
                 if self.root_fs != "ext4" && self.root_fs != "btrfs" {
                     errs.push("Root filesystem must be ext4 or btrfs.".to_string());
                 }
@@ -552,6 +559,7 @@ impl WinLuxState {
             },
             linux: LinuxSection {
                 username: self.username.trim().to_string(),
+                password: self.password.clone(),
                 hostname: self.hostname.trim().to_string(),
                 timezone: self.timezone.trim().to_string(),
                 keymap: self.keymap.trim().to_string(),
@@ -619,6 +627,10 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     } else {
         format!("root=UUID={} ", manifest.root_uuid.trim())
     };
+    let selinux_param = match state.distro_id.trim().to_ascii_lowercase().as_str() {
+        "bazzite" | "fedora" | "nobara" => " selinux=0",
+        _ => "",
+    };
     let preamble = "insmod part_gpt\n\
                     insmod part_msdos\n\
                     insmod fat\n\
@@ -641,13 +653,14 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
             "{preamble}\
              menuentry \"WinLux - {name}\" {{\n\
                search --no-floppy --fs-uuid --set=root {root_uuid}\n\
-               linux {kernel} root=UUID={root_uuid} rw quiet\n\
+               linux {kernel} root=UUID={root_uuid}{selinux_param} rw quiet\n\
                initrd {initrd}\n\
              }}\n{windows_entry}",
             name = state.distro_name,
             root_uuid = manifest.root_uuid,
             kernel = kernel,
             initrd = initrd,
+            selinux_param = selinux_param,
         );
     }
 
@@ -657,7 +670,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
             "{preamble}\
              menuentry \"WinLux - {name} (Secure Boot)\" {{\n\
                search --no-floppy --file --set=efidev /EFI/{efi_dir}/grub.cfg\n\
-               linux ($efidev)/EFI/{efi_dir}/vmlinuz {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
+               linux ($efidev)/EFI/{efi_dir}/vmlinuz {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs}{selinux_param} rw quiet\n\
                initrd ($efidev)/EFI/{efi_dir}/initramfs.img\n\
              }}\n{windows_entry}",
             name = state.distro_name,
@@ -666,6 +679,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
             host_uuid = host_uuid,
             loop_rel = loop_rel,
             fs = state.root_fs,
+            selinux_param = selinux_param,
         );
     }
 
@@ -676,7 +690,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
            if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"{loop_rel}\"; fi\n\
            loopback loop0 ($host){loop_rel}\n\
            set root=(loop0)\n\
-           linux {kernel} {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs} rw quiet\n\
+           linux {kernel} {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs}{selinux_param} rw quiet\n\
            initrd {initrd}\n\
          }}\n{windows_entry}",
         name = state.distro_name,
@@ -686,6 +700,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
         fs = state.root_fs,
         kernel = kernel,
         initrd = initrd,
+        selinux_param = selinux_param,
     )
 }
 
@@ -911,6 +926,32 @@ mod tests {
         assert!(signed.contains("/EFI/WinLux-cachyos/vmlinuz"));
         assert!(signed.contains("/EFI/WinLux-cachyos/initramfs.img"));
         assert!(signed.contains("Return to Windows Boot Manager"));
+        assert!(!unsigned.contains("selinux=0"));
+
+        for sid in ["bazzite", "fedora", "nobara"] {
+            let mut bs = WinLuxState::for_distro(sid, sid, "winlux-test", 32);
+            bs.host_uuid = Some("AABBCCDD11223344".to_string());
+            let cfg = generate_grub_cfg(&bs, &m);
+            assert!(cfg.contains("selinux=0"), "expected selinux=0 for {sid}");
+        }
+    }
+
+    #[test]
+    fn bundle_password_validation_and_serialization() {
+        let mut s = WinLuxState::for_distro("cachyos", "CachyOS", "winlux-cachyos", 32);
+        s.source_kind = InstallSourceKind::Bundle;
+        assert_eq!(s.password, "winlux");
+        assert!(s.autologin);
+        assert!(s.validate().is_empty());
+
+        s.password = "my-secret-123".to_string();
+        let cfg = s.to_install_config();
+        assert_eq!(cfg.linux.password, "my-secret-123");
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"password\":\"my-secret-123\""));
+
+        s.password.clear();
+        assert!(s.validate().iter().any(|e| e.contains("password")));
     }
 
     #[test]

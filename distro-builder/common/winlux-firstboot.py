@@ -69,19 +69,94 @@ def find_install_config() -> Optional[Path]:
     return None
 
 
+def existing_groups(candidates):
+    present = set()
+    try:
+        for line in Path("/etc/group").read_text().splitlines():
+            if ":" in line:
+                present.add(line.split(":", 1)[0])
+    except Exception:
+        pass
+    return [g for g in candidates if g in present]
+
+
+def detect_wayland_or_x11_session() -> str:
+    preferred = ["plasma", "plasmawayland", "gnome", "gnome-wayland", "gnome-xorg"]
+    found = []
+    for sdir in (Path("/usr/share/wayland-sessions"), Path("/usr/share/xsessions")):
+        if sdir.is_dir():
+            for p in sorted(sdir.glob("*.desktop")):
+                found.append(p.stem)
+    for pref in preferred:
+        if pref in found:
+            return pref
+    return found[0] if found else "plasma"
+
+
+def configure_desktop_autologin(username: str):
+    # SDDM autologin (KDE Plasma / CachyOS / Nobara / Bazzite)
+    if Path("/etc/sddm.conf.d").is_dir() or Path("/usr/bin/sddm").exists():
+        sddm_dir = Path("/etc/sddm.conf.d")
+        sddm_dir.mkdir(parents=True, exist_ok=True)
+        session = detect_wayland_or_x11_session()
+        (sddm_dir / "20-winlux-autologin.conf").write_text(
+            "[Autologin]\n"
+            f"User={username}\n"
+            f"Session={session}\n"
+        )
+
+    # GDM / GDM3 autologin (GNOME / Fedora / Ubuntu)
+    for gdm_conf in (Path("/etc/gdm/custom.conf"), Path("/etc/gdm3/custom.conf")):
+        if gdm_conf.parent.is_dir():
+            txt = gdm_conf.read_text() if gdm_conf.exists() else "[daemon]\n"
+            if "[daemon]" not in txt:
+                txt = "[daemon]\n" + txt
+            lines = [
+                ln for ln in txt.splitlines()
+                if not re.match(r"^\s*#?\s*(AutomaticLoginEnable|AutomaticLogin)\s*=", ln)
+            ]
+            out = []
+            inserted = False
+            for ln in lines:
+                out.append(ln)
+                if not inserted and ln.strip() == "[daemon]":
+                    out.append("AutomaticLoginEnable=True")
+                    out.append(f"AutomaticLogin={username}")
+                    inserted = True
+            gdm_conf.write_text("\n".join(out) + "\n")
+
+
+def scrub_password_from_config(cfg_path: Path):
+    try:
+        data = json.loads(cfg_path.read_text())
+        if isinstance(data.get("linux"), dict) and "password" in data["linux"]:
+            del data["linux"]["password"]
+            cfg_path.write_text(json.dumps(data, indent=2) + "\n")
+    except Exception as exc:
+        print(f"[WARN] Could not scrub password from {cfg_path}: {exc}", flush=True)
+
+
 def ensure_user(username: str, password: str, autologin: bool):
+    eff_password = password if password else "winlux"
     try:
         pw = pwd.getpwnam(username)
     except KeyError:
-        run(["useradd", "-m", "-G", "wheel,video,audio,input", "-s", "/bin/bash", username])
-        if password:
-            p = subprocess.Popen(["chpasswd"], stdin=subprocess.PIPE, text=True)
-            p.communicate(f"{username}:{password}\n")
-        else:
-            run(["passwd", "-d", username], check=False)
+        groups = existing_groups([
+            "wheel", "sudo", "video", "audio", "input",
+            "network", "lp", "plugdev", "storage", "render",
+        ])
+        cmd = ["useradd", "-m", "-s", "/bin/bash"]
+        if groups:
+            cmd.extend(["-G", ",".join(groups)])
+        cmd.append(username)
+        run(cmd)
         pw = pwd.getpwnam(username)
 
+    p = subprocess.Popen(["chpasswd"], stdin=subprocess.PIPE, text=True)
+    p.communicate(f"{username}:{eff_password}\n")
+
     if autologin:
+        configure_desktop_autologin(username)
         dropin = Path("/etc/systemd/system/getty@tty1.service.d")
         dropin.mkdir(parents=True, exist_ok=True)
         (dropin / "autologin.conf").write_text(
@@ -230,6 +305,7 @@ def main():
     cfg = json.loads(cfg_path.read_text())
     lin = cfg.get("linux", {})
     username = lin.get("username", "user")
+    password = lin.get("password", "")
     hostname = lin.get("hostname", "winlux-linux")
     timezone = lin.get("timezone", "UTC")
     keymap = lin.get("keymap", "us")
@@ -244,13 +320,18 @@ def main():
         tz_dst.symlink_to(tz_src)
     Path("/etc/vconsole.conf").write_text(f"KEYMAP={keymap}\n")
 
-    ensure_user(username, "", autologin)
+    ensure_user(username, password, autologin)
+    scrub_password_from_config(cfg_path)
 
-    # Ensure wheel has sudo access cleanly
-    sudoers = Path("/etc/sudoers.d/10-winlux-wheel")
+    # Ensure wheel and sudo groups have sudo access cleanly across all distro families
+    sudoers = Path("/etc/sudoers.d/10-winlux")
     sudoers.parent.mkdir(parents=True, exist_ok=True)
-    sudoers.write_text("%wheel ALL=(ALL:ALL) ALL\n")
+    sudoers.write_text("%wheel ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n")
     os.chmod(sudoers, 0o440)
+
+    # Ensure networking & bluetooth services are enabled if installed
+    for svc in ("NetworkManager.service", "bluetooth.service"):
+        run(["systemctl", "enable", svc], check=False)
 
     setup_post_install(cfg_path, cfg, username)
 
