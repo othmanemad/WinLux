@@ -4,7 +4,7 @@ type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
 [ -f /tmp/winlux-loop-attached ] && return 0
 
 HOST_UUID="$(getarg winlux_host_uuid=)"
-LOOP_REL="$(getarg winlux_loop=)"
+LOOP_REL="$(getarg winlux_loop= | sed 's/%20/ /g')"
 [ -z "$HOST_UUID" ] && return 0
 [ -z "$LOOP_REL" ] && return 0
 

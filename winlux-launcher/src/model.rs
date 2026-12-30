@@ -687,10 +687,15 @@ pub struct ConvertConfig {
     pub post_install: Option<PostInstallSection>,
 }
 
+pub fn encode_cmdline_path(path: &str) -> String {
+    path.replace(' ', "%20")
+}
+
 pub fn generate_converter_grub_cfg(state: &WinLuxState) -> String {
     let host_uuid = state.host_uuid.as_deref().unwrap_or("HOST_UUID_HERE");
     let install_rel = state.install_dir_linux_rel_path();
     let conv_json_rel = format!("{install_rel}/convert.json");
+    let conv_json_arg = encode_cmdline_path(&conv_json_rel);
     let conv_dir_rel = format!("{install_rel}/converter");
     format!(
         "insmod part_gpt\n\
@@ -708,8 +713,8 @@ pub fn generate_converter_grub_cfg(state: &WinLuxState) -> String {
          menuentry \"WinLux - Convert & Install {name} (One-Time Setup)\" {{\n\
            search --no-floppy --fs-uuid --set=host {host_uuid}\n\
            if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"{conv_json_rel}\"; fi\n\
-           linux ($host){conv_dir_rel}/vmlinuz-converter winlux_host_uuid={host_uuid} winlux_convert={conv_json_rel} rw\n\
-           initrd ($host){conv_dir_rel}/initramfs-converter.img\n\
+           linux \"($host){conv_dir_rel}/vmlinuz-converter\" winlux_host_uuid={host_uuid} winlux_convert={conv_json_arg} rw\n\
+           initrd \"($host){conv_dir_rel}/initramfs-converter.img\"\n\
          }}\n\n\
          menuentry \"Return to Windows Boot Manager\" {{\n\
            search --no-floppy --file --set=win_esp /EFI/Microsoft/Boot/bootmgfw.efi\n\
@@ -718,6 +723,7 @@ pub fn generate_converter_grub_cfg(state: &WinLuxState) -> String {
         name = state.distro_name,
         host_uuid = host_uuid,
         conv_json_rel = conv_json_rel,
+        conv_json_arg = conv_json_arg,
         conv_dir_rel = conv_dir_rel,
     )
 }
@@ -773,6 +779,7 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
     };
     let host_uuid = state.host_uuid.as_deref().unwrap_or("HOST_UUID_HERE");
     let loop_rel = state.loop_image_linux_rel_path();
+    let loop_arg = encode_cmdline_path(&loop_rel);
     let root_param = if manifest.root_uuid.trim().is_empty() {
         String::new()
     } else {
@@ -821,14 +828,14 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
             "{preamble}\
              menuentry \"WinLux - {name} (Secure Boot)\" {{\n\
                search --no-floppy --file --set=efidev /EFI/{efi_dir}/grub.cfg\n\
-               linux ($efidev)/EFI/{efi_dir}/vmlinuz {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs}{selinux_param} rw quiet\n\
+               linux ($efidev)/EFI/{efi_dir}/vmlinuz {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_arg} winlux_root_fs={fs}{selinux_param} rw quiet\n\
                initrd ($efidev)/EFI/{efi_dir}/initramfs.img\n\
              }}\n{windows_entry}",
             name = state.distro_name,
             efi_dir = efi_dir,
             root_param = root_param,
             host_uuid = host_uuid,
-            loop_rel = loop_rel,
+            loop_arg = loop_arg,
             fs = state.root_fs,
             selinux_param = selinux_param,
         );
@@ -839,14 +846,15 @@ pub fn generate_grub_cfg(state: &WinLuxState, manifest: &BundleManifest) -> Stri
          menuentry \"WinLux - {name}\" {{\n\
            search --no-floppy --fs-uuid --set=host {host_uuid}\n\
            if [ -z \"$host\" ]; then search --no-floppy --file --set=host \"{loop_rel}\"; fi\n\
-           loopback loop0 ($host){loop_rel}\n\
+           loopback loop0 \"($host){loop_rel}\"\n\
            set root=(loop0)\n\
-           linux {kernel} {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_rel} winlux_root_fs={fs}{selinux_param} rw quiet\n\
+           linux {kernel} {root_param}winlux_host_uuid={host_uuid} winlux_loop={loop_arg} winlux_root_fs={fs}{selinux_param} rw quiet\n\
            initrd {initrd}\n\
          }}\n{windows_entry}",
         name = state.distro_name,
         host_uuid = host_uuid,
         loop_rel = loop_rel,
+        loop_arg = loop_arg,
         root_param = root_param,
         fs = state.root_fs,
         kernel = kernel,
@@ -900,7 +908,7 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
             "{header}\
              menuentry \"WinLux - {name} (ISO)\" {{\n\
              {search_host}\
-               loopback loop ($host)$iso_path\n\
+               loopback loop \"($host)$iso_path\"\n\
                set root=(loop)\n\
                configfile /boot/grub/loopback.cfg\n\
              }}\n{windows_entry}",
@@ -913,7 +921,7 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
                  {search_host}\
-                   loopback loop ($host)$iso_path\n\
+                   loopback loop \"($host)$iso_path\"\n\
                    linux (loop){kernel} boot=casper iso-scan/filename=$iso_path quiet splash ---\n\
                    initrd (loop){initrd}\n\
                  }}\n{windows_entry}",
@@ -933,7 +941,7 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
                  {search_host}\
-                   loopback loop ($host)$iso_path\n\
+                   loopback loop \"($host)$iso_path\"\n\
                    linux (loop){kernel} img_dev=/dev/disk/by-uuid/{host_uuid} img_loop=$iso_path archisobasedir=arch cow_spacesize=4G quiet\n\
                    initrd (loop){initrd}\n\
                  }}\n{windows_entry}",
@@ -958,7 +966,7 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
                  {search_host}\
-                   loopback loop ($host)$iso_path\n\
+                   loopback loop \"($host)$iso_path\"\n\
                    linux (loop){kernel} iso-scan/filename=$iso_path root=live:CDLABEL={vol_label} rd.live.image quiet\n\
                    initrd (loop){initrd}\n\
                  }}\n{windows_entry}",
@@ -972,7 +980,7 @@ pub fn generate_iso_grub_cfg(state: &WinLuxState, iso: &IsoProbeInfo) -> String 
                 "{header}\
                  menuentry \"WinLux - {name} (ISO Live)\" {{\n\
                  {search_host}\
-                   loopback loop ($host)$iso_path\n\
+                   loopback loop \"($host)$iso_path\"\n\
                    linux (loop){kernel} boot=live findiso=$iso_path components quiet splash\n\
                    initrd (loop){initrd}\n\
                  }}\n{windows_entry}",
@@ -1066,7 +1074,7 @@ mod tests {
             efi_entry: String::new(),
         };
         let unsigned = generate_grub_cfg(&s, &m);
-        assert!(unsigned.contains("loopback loop0 ($host)/WinLux/cachyos/cachyos.img"));
+        assert!(unsigned.contains("loopback loop0 \"($host)/WinLux/cachyos/cachyos.img\""));
         assert!(unsigned.contains("winlux_host_uuid=AABBCCDD11223344"));
         assert!(unsigned.contains("root=UUID=12345678-1234-1234-1234-1234567890ab"));
         assert!(unsigned.contains("search --no-floppy --file --set=host \"/WinLux/cachyos/cachyos.img\""));
@@ -1123,10 +1131,17 @@ mod tests {
         assert_eq!(cfg.linux.password, "secret123");
 
         let grub = generate_converter_grub_cfg(&s);
-        assert!(grub.contains("($host)/WinLux/cachyos/converter/vmlinuz-converter"));
-        assert!(grub.contains("($host)/WinLux/cachyos/converter/initramfs-converter.img"));
+        assert!(grub.contains("\"($host)/WinLux/cachyos/converter/vmlinuz-converter\""));
+        assert!(grub.contains("\"($host)/WinLux/cachyos/converter/initramfs-converter.img\""));
         assert!(grub.contains("winlux_convert=/WinLux/cachyos/convert.json"));
         assert!(grub.contains("Return to Windows Boot Manager"));
+
+        // Verify spaces in Windows folder paths are safely quoted for GRUB and %20-encoded for kernel cmdline
+        s.install_folder = "D:\\tst2\\New folder".to_string();
+        let grub_sp = generate_converter_grub_cfg(&s);
+        assert!(grub_sp.contains("\"($host)/tst2/New folder/converter/vmlinuz-converter\""));
+        assert!(grub_sp.contains("\"($host)/tst2/New folder/converter/initramfs-converter.img\""));
+        assert!(grub_sp.contains("winlux_convert=/tst2/New%20folder/convert.json"));
     }
 
     #[test]

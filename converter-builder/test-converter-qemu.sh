@@ -110,19 +110,19 @@ HOST_UUID="$(blkid -s UUID -o value "${LOOP_DISK}p2")"
 echo "  Virtual NTFS UUID=${HOST_UUID}"
 
 mount "${LOOP_DISK}p2" "$WORK/mnt_ntfs"
-mkdir -p "$WORK/mnt_ntfs/WinLux/testdistro/converter"
-cp -f "$WORK/test-debian.iso" "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.iso"
-cp -f "$CONV_DIR/vmlinuz-converter" "$WORK/mnt_ntfs/WinLux/testdistro/converter/vmlinuz-converter"
-cp -f "$CONV_DIR/initramfs-converter.img" "$WORK/mnt_ntfs/WinLux/testdistro/converter/initramfs-converter.img"
-truncate -s 2048M "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img"
+mkdir -p "$WORK/mnt_ntfs/WinLux/Test Folder/converter"
+cp -f "$WORK/test-debian.iso" "$WORK/mnt_ntfs/WinLux/Test Folder/testdistro.iso"
+cp -f "$CONV_DIR/vmlinuz-converter" "$WORK/mnt_ntfs/WinLux/Test Folder/converter/vmlinuz-converter"
+cp -f "$CONV_DIR/initramfs-converter.img" "$WORK/mnt_ntfs/WinLux/Test Folder/converter/initramfs-converter.img"
+truncate -s 2048M "$WORK/mnt_ntfs/WinLux/Test Folder/testdistro.img"
 
-cat > "$WORK/mnt_ntfs/WinLux/testdistro/convert.json" <<JSON_EOF
+cat > "$WORK/mnt_ntfs/WinLux/Test Folder/convert.json" <<JSON_EOF
 {
   "version": 1,
   "distro_id": "testdistro",
-  "distro_name": "Test Debian",
-  "iso_rel_path": "/WinLux/testdistro/testdistro.iso",
-  "loop_rel_path": "/WinLux/testdistro/testdistro.img",
+  "distro_name": "Test Ubuntu",
+  "iso_rel_path": "/WinLux/Test Folder/testdistro.iso",
+  "loop_rel_path": "/WinLux/Test Folder/testdistro.img",
   "root_fs": "ext4",
   "host_uuid": "${HOST_UUID}",
   "efi_dir": "WinLux-testdistro",
@@ -156,8 +156,8 @@ set default=0
 
 menuentry "WinLux Converter (Stage 1)" {
   search --no-floppy --fs-uuid --set=host ${HOST_UUID}
-  linux (\$host)/WinLux/testdistro/converter/vmlinuz-converter winlux_host_uuid=${HOST_UUID} winlux_convert=/WinLux/testdistro/convert.json winlux_test_poweroff=1 console=ttyS0 rw
-  initrd (\$host)/WinLux/testdistro/converter/initramfs-converter.img
+  linux "(\$host)/WinLux/Test Folder/converter/vmlinuz-converter" winlux_host_uuid=${HOST_UUID} winlux_convert=/WinLux/Test%20Folder/convert.json winlux_test_poweroff=1 console=ttyS0 rw
+  initrd "(\$host)/WinLux/Test Folder/converter/initramfs-converter.img"
 }
 GRUB1_EOF
 cp -f "$WORK/mnt_esp/EFI/BOOT/grub.cfg" "$WORK/mnt_esp/EFI/WinLux-testdistro/grub.cfg"
@@ -204,17 +204,17 @@ echo "=== [Test 5/5] Verifying host NTFS artifacts & persisted file inside testd
 LOOP_DISK="$(losetup -fP --show "$DISK")"
 mount -o ro "${LOOP_DISK}p2" "$WORK/mnt_ntfs"
 
-[[ -f "$WORK/mnt_ntfs/WinLux/testdistro/convert-done.json" ]] \
+[[ -f "$WORK/mnt_ntfs/WinLux/Test Folder/convert-done.json" ]] \
   || { echo "ERROR: convert-done.json missing"; exit 1; }
-[[ ! -f "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.iso" ]] \
+[[ ! -f "$WORK/mnt_ntfs/WinLux/Test Folder/testdistro.iso" ]] \
   || { echo "ERROR: temporary ISO was not deleted as requested"; exit 1; }
-if grep -q "TestPassword123!" "$WORK/mnt_ntfs/WinLux/testdistro/convert.json"; then
+if grep -q "TestPassword123!" "$WORK/mnt_ntfs/WinLux/Test Folder/convert.json"; then
   echo "ERROR: plaintext password was not scrubbed from convert.json!"
   exit 1
 fi
 
-mount -o loop,ro,noload "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img" "$WORK/mnt_verify" \
-  || mount -o loop,ro "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img" "$WORK/mnt_verify"
+mount -o loop,ro,noload "$WORK/mnt_ntfs/WinLux/Test Folder/testdistro.img" "$WORK/mnt_verify" \
+  || mount -o loop,ro "$WORK/mnt_ntfs/WinLux/Test Folder/testdistro.img" "$WORK/mnt_verify"
 grep -qx "PERSISTED_BY_BOOT2_OK" "$WORK/mnt_verify/home/winluxtest/persisted-ok.txt" \
   || { echo "ERROR: persisted-ok.txt missing or wrong inside testdistro.img"; exit 1; }
 

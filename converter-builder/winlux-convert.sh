@@ -66,7 +66,7 @@ CONVERT_REL=""
 for arg in $(cat /proc/cmdline); do
   case "$arg" in
     winlux_host_uuid=*)     HOST_UUID="${arg#winlux_host_uuid=}" ;;
-    winlux_convert=*)       CONVERT_REL="${arg#winlux_convert=}" ;;
+    winlux_convert=*)       CONVERT_REL="$(printf '%s' "${arg#winlux_convert=}" | sed 's/%20/ /g')" ;;
     winlux_test_poweroff=1) TEST_POWEROFF="1" ;;
   esac
 done
@@ -515,6 +515,7 @@ SELINUX_OPT=""
 [ "$USE_SELINUX_ZERO" = "1" ] && SELINUX_OPT=" selinux=0"
 EXTRA_CMDLINE=""
 [ "$TEST_POWEROFF" = "1" ] && EXTRA_CMDLINE=" console=ttyS0"
+LOOP_ARG="$(printf '%s' "$LOOP_REL" | sed 's/ /%20/g')"
 
 STAGE2_CFG="$(cat <<GRUB_EOF
 insmod part_gpt
@@ -533,9 +534,9 @@ set default=0
 menuentry "WinLux - ${DISTRO_NAME} (Persistent)" {
   search --no-floppy --fs-uuid --set=host ${HOST_UUID}
   if [ -z "\$host" ]; then search --no-floppy --file --set=host "${LOOP_REL}"; fi
-  loopback loop0 (\$host)${LOOP_REL}
+  loopback loop0 "(\$host)${LOOP_REL}"
   set root=(loop0)
-  linux ${KERNEL_BOOT} root=UUID=${ROOT_UUID} winlux_host_uuid=${HOST_UUID} winlux_loop=${LOOP_REL} winlux_root_fs=${ROOT_FS}${SELINUX_OPT}${EXTRA_CMDLINE} rw quiet
+  linux ${KERNEL_BOOT} root=UUID=${ROOT_UUID} winlux_host_uuid=${HOST_UUID} winlux_loop=${LOOP_ARG} winlux_root_fs=${ROOT_FS}${SELINUX_OPT}${EXTRA_CMDLINE} rw quiet
   initrd ${INITRD_BOOT}
 }
 

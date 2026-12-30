@@ -14,6 +14,8 @@ run_hook() {
     [ -z "${winlux_loop:-}" ] && return 0
     [ -z "${winlux_host_uuid:-}" ] && return 0
 
+    winlux_loop="$(printf '%s' "${winlux_loop}" | sed 's/%20/ /g')"
+
     local host_mnt="/winlux_host"
     local root_fs="${winlux_root_fs:-ext4}"
     local host_dev=""

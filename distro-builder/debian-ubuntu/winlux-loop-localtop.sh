@@ -30,7 +30,7 @@ ROOT_FS="ext4"
 for x in $(cat /proc/cmdline); do
   case "$x" in
     winlux_host_uuid=*) HOST_UUID="${x#winlux_host_uuid=}" ;;
-    winlux_loop=*)      LOOP_REL="${x#winlux_loop=}" ;;
+    winlux_loop=*)      LOOP_REL="$(printf '%s' "${x#winlux_loop=}" | sed 's/%20/ /g')" ;;
     winlux_root_fs=*)   ROOT_FS="${x#winlux_root_fs=}" ;;
   esac
 done
