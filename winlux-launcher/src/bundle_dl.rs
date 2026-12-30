@@ -518,14 +518,9 @@ fn stream_download_asset(
     use std::time::{Duration, Instant};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let tmp_path = final_path.with_extension(format!(
-        "{}.part_dl",
-        final_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("bin")
-    ));
+    let tmp_path = tmp_path_for(final_path);
     if tmp_path.is_file() {
+        clear_readonly(&tmp_path);
         let _ = std::fs::remove_file(&tmp_path);
     }
 
@@ -699,17 +694,121 @@ fn stream_download_asset(
         );
     }
 
-    if final_path.is_file() {
-        let _ = std::fs::remove_file(final_path);
-    }
-    std::fs::rename(&tmp_path, final_path).map_err(|e| {
-        anyhow::anyhow!(
-            "Failed finalizing downloaded file {}: {e}",
-            final_path.display()
-        )
-    })?;
+    promote_file(&tmp_path, final_path)?;
     let final_size = std::fs::metadata(final_path).map(|m| m.len()).unwrap_or(0);
     Ok(Some(final_size))
+}
+
+#[cfg(windows)]
+fn tmp_path_for(final_path: &std::path::Path) -> PathBuf {
+    let mut name = final_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".part_dl");
+    final_path.with_file_name(name)
+}
+
+#[cfg(windows)]
+fn clear_readonly(path: &std::path::Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perm = meta.permissions();
+        if perm.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perm);
+        }
+    }
+}
+
+/// Deletes a file, retrying for a few seconds in case antivirus or another
+/// process briefly holds it open. Returns Ok(()) if it is gone.
+#[cfg(windows)]
+fn remove_file_with_retry(path: &std::path::Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..16u64 {
+        if !path.exists() {
+            return Ok(());
+        }
+        clear_readonly(path);
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+        thread::sleep(std::time::Duration::from_millis(200 + attempt * 100));
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("file is locked")))
+}
+
+/// Atomically moves a finished `.part_dl` download into place. Retries while
+/// Windows Defender / indexers scan the fresh file, then falls back to copy.
+#[cfg(windows)]
+fn promote_file(tmp: &std::path::Path, final_path: &std::path::Path) -> anyhow::Result<()> {
+    let in_use_msg = |e: &std::io::Error| {
+        anyhow::anyhow!(
+            "Could not save {} because it is in use by another program ({e}). Close any other WinLux window (or anything else using this folder) and click Download Bundle again — the already-downloaded data will be reused.",
+            final_path.display()
+        )
+    };
+    if let Err(e) = remove_file_with_retry(final_path) {
+        return Err(in_use_msg(&e));
+    }
+    let mut last_err = None;
+    for attempt in 0..16u64 {
+        clear_readonly(tmp);
+        match std::fs::rename(tmp, final_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+        thread::sleep(std::time::Duration::from_millis(200 + attempt * 100));
+    }
+    // Fallback: copy then delete the temp file.
+    if std::fs::copy(tmp, final_path).is_ok() {
+        let _ = remove_file_with_retry(tmp);
+        return Ok(());
+    }
+    let e = last_err.unwrap_or_else(|| std::io::Error::other("rename failed"));
+    Err(in_use_msg(&e))
+}
+
+/// Exclusive per-folder lock so two WinLux windows never download into the
+/// same folder at once (which caused "Access is denied" on finalize).
+#[cfg(windows)]
+struct DirLock {
+    file: Option<std::fs::File>,
+    path: PathBuf,
+}
+
+#[cfg(windows)]
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        // Close the handle first, then delete the lock file.
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(windows)]
+fn acquire_dir_lock(dir: &std::path::Path) -> anyhow::Result<DirLock> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = dir.join(".winlux-download.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .share_mode(0)
+        .open(&path)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Another WinLux window is already downloading into {}. Close it (or let it finish) and try again.",
+                dir.display()
+            )
+        })?;
+    Ok(DirLock {
+        file: Some(file),
+        path,
+    })
 }
 
 #[cfg(windows)]
@@ -803,6 +902,7 @@ fn download_bundle_windows(
 
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| anyhow::anyhow!("Create bundle dir {}: {e}", dest_dir.display()))?;
+    let _dir_lock = acquire_dir_lock(dest_dir)?;
     if !sums_text.is_empty() {
         let _ = std::fs::write(dest_dir.join("SHA256SUMS.txt"), sums_text.as_bytes());
     }
@@ -887,10 +987,51 @@ fn download_bundle_windows(
             .get(asset_name)
             .ok_or_else(|| anyhow::anyhow!("Release '{tag}' is missing URL for {asset_name}."))?;
         let target_path = dest_dir.join(asset_name);
+        let expected_sz_for_asset = size_map.get(asset_name).copied().unwrap_or(0);
+        let exp_hash_for_asset = crate::updater::parse_sha256_for_asset(&sums_text, asset_name);
+        let progress_frac = if total_bundle_bytes > 0 {
+            0.03 + (completed_bytes as f32 / total_bundle_bytes as f32) * 0.85
+        } else {
+            0.05
+        };
+
+        // Salvage: a fully-downloaded `.part_dl` left behind by an interrupted
+        // finalize step is verified and promoted instead of re-downloaded.
+        let mut skip_download = false;
+        let leftover_tmp = tmp_path_for(&target_path);
+        if leftover_tmp.is_file() {
+            let tmp_sz = std::fs::metadata(&leftover_tmp).map(|m| m.len()).unwrap_or(0);
+            let size_ok = expected_sz_for_asset > 0 && tmp_sz == expected_sz_for_asset;
+            if size_ok {
+                if let Some(ref exp_hash) = exp_hash_for_asset {
+                    match stream_sha256_verify(
+                        &leftover_tmp,
+                        exp_hash,
+                        asset_name,
+                        progress_frac,
+                        progress_frac,
+                        idx,
+                        parts_total,
+                        cancel,
+                        tx,
+                    ) {
+                        Ok(true) => {
+                            promote_file(&leftover_tmp, &target_path)?;
+                            completed_bytes = completed_bytes.saturating_add(tmp_sz);
+                            skip_download = true;
+                        }
+                        Ok(false) => return Ok(false),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if !skip_download {
+                let _ = remove_file_with_retry(&leftover_tmp);
+            }
+        }
 
         // Resume: skip already-downloaded files whose size + SHA-256 already match.
-        let mut skip_download = false;
-        if target_path.is_file() {
+        if !skip_download && target_path.is_file() {
             let local_sz = std::fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
             let expected_sz = size_map.get(asset_name).copied().unwrap_or(0);
             if expected_sz == 0 || local_sz == expected_sz {
@@ -918,6 +1059,17 @@ fn download_bundle_windows(
                         return Ok(false);
                     }
                 }
+            }
+        }
+
+        // A stale/partial copy (e.g. from an older WinLux build) must be removable
+        // BEFORE spending minutes downloading; otherwise fail fast with a clear message.
+        if !skip_download && target_path.exists() {
+            if let Err(e) = remove_file_with_retry(&target_path) {
+                anyhow::bail!(
+                    "{} is in use by another program ({e}). Close any other WinLux window and try again.",
+                    target_path.display()
+                );
             }
         }
 
