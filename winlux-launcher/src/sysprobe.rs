@@ -117,6 +117,9 @@ pub fn find_bundled_grub_efi() -> Option<PathBuf> {
             dirs.push(d.join("grub"));
         }
     }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local_app).join("WinLux"));
+    }
     dirs.push(PathBuf::from("."));
     dirs.push(PathBuf::from("boot"));
     dirs.push(PathBuf::from("grub"));

@@ -13,10 +13,16 @@ cat > "$TMP_CFG" <<'EOF'
 configfile ($cmdpath)/grub.cfg
 EOF
 
-grub-mkstandalone \
+GRUB_MK="$(command -v grub-mkstandalone || command -v grub2-mkstandalone || true)"
+if [[ -z "$GRUB_MK" ]]; then
+  echo "ERROR: Neither grub-mkstandalone nor grub2-mkstandalone found." >&2
+  exit 127
+fi
+
+"$GRUB_MK" \
   --format=x86_64-efi \
   --output="$OUT_DIR/winlux-grubx64.efi" \
-  --modules="part_gpt part_msdos fat ntfs ntfscomp ext2 btrfs loopback search search_fs_uuid search_fs_file linux normal configfile efi_gop all_video echo test" \
+  --modules="part_gpt part_msdos fat ntfs ntfscomp ext2 btrfs iso9660 loopback search search_fs_uuid search_fs_file search_label probe linux normal configfile efi_gop all_video echo test" \
   "boot/grub/grub.cfg=$TMP_CFG"
 
 echo "Built standalone GRUB EFI loader: $OUT_DIR/winlux-grubx64.efi"

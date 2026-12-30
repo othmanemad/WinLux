@@ -1015,6 +1015,52 @@ fn pick_free_esp_letter() -> Result<String> {
 }
 
 #[cfg(windows)]
+fn download_universal_grub_efi(tx: &Sender<DeployEvent>) -> Result<PathBuf> {
+    let cache_dir = std::env::var("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("WinLux"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("WinLux"));
+    fs::create_dir_all(&cache_dir)?;
+    let dst = cache_dir.join("winlux-grubx64.efi");
+    if dst.is_file() && fs::metadata(&dst).map(|m| m.len()).unwrap_or(0) > 100_000 {
+        return Ok(dst);
+    }
+
+    let _ = tx.send(DeployEvent::Log(
+        "Downloading universal NTFS+ISO9660 GRUB EFI (winlux-grubx64.efi)...".to_string(),
+    ));
+    let dst_esc = dst.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n\
+         $urls = @(\n\
+           'https://github.com/pittyright-sudo/WinLux/releases/download/latest-main/winlux-grubx64.efi',\n\
+           'https://github.com/pittyright-sudo/WinLux/releases/download/v0.8.0/winlux-grubx64.efi',\n\
+           'https://github.com/pittyright-sudo/WinLux/releases/download/bundle-ubuntu/winlux-grubx64.efi'\n\
+         )\n\
+         $tmp = '{dst_esc}.tmp'\n\
+         $ok = $false\n\
+         foreach ($u in $urls) {{\n\
+           try {{\n\
+             Invoke-WebRequest -Uri $u -OutFile $tmp -Headers @{{ 'User-Agent' = 'WinLux' }} -UseBasicParsing -TimeoutSec 60\n\
+             if ((Get-Item $tmp).Length -gt 100000) {{ Move-Item -Force $tmp '{dst_esc}'; $ok = $true; Write-Output $u; break }}\n\
+           }} catch {{}}\n\
+         }}\n\
+         if (Test-Path $tmp) {{ Remove-Item -Force $tmp -ErrorAction SilentlyContinue }}\n\
+         if (-not $ok) {{ throw 'Could not download winlux-grubx64.efi from GitHub Releases' }}"
+    );
+    let src_url = run_cmd(
+        "powershell.exe",
+        &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script],
+    )?;
+    clear_readonly(&dst);
+    let _ = tx.send(DeployEvent::Log(format!(
+        "Cached universal GRUB EFI from {src_url} -> {}",
+        dst.display()
+    )));
+    Ok(dst)
+}
+
+#[cfg(windows)]
 fn resolve_iso_grub_efi(
     src_iso: &Path,
     iso_info: &IsoProbeInfo,
@@ -1028,6 +1074,15 @@ fn resolve_iso_grub_efi(
                 ext.display()
             )));
             return Ok(ext.clone());
+        }
+    }
+
+    match download_universal_grub_efi(tx) {
+        Ok(efi) => return Ok(efi),
+        Err(e) => {
+            let _ = tx.send(DeployEvent::Log(format!(
+                "WARN: Could not download universal winlux-grubx64.efi ({e:#}). Falling back to ISO EFI loader (stock ISO loaders often lack NTFS modules and may drop to grub>)."
+            )));
         }
     }
 

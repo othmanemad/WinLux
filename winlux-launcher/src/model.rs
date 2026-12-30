@@ -104,11 +104,7 @@ pub struct IsoProbeInfo {
 
 impl IsoProbeInfo {
     pub fn is_ready(&self) -> bool {
-        self.iso_path.is_file()
-            && self.file_size_bytes > 0
-            && (self.external_grub_efi.is_some()
-                || self.efi_loader_in_iso.is_some()
-                || cfg!(not(windows)))
+        self.iso_path.is_file() && self.file_size_bytes > 0
     }
 
     pub fn size_gib(&self) -> f64 {

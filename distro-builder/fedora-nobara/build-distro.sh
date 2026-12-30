@@ -55,7 +55,7 @@ LOOP_DEV="$(losetup -f --show "$RAW_IMG")"
 mkfs.ext4 -F -O ^orphan_file -L "WINLUX_${DISTRO^^}" "$LOOP_DEV"
 mount -o noatime "$LOOP_DEV" "$WORK_MNT"
 
-BASE_PKGS=(kernel systemd dracut NetworkManager sudo python3 curl mesa-dri-drivers mesa-vulkan-drivers vulkan-tools)
+BASE_PKGS=(kernel systemd dracut dnf5 NetworkManager sudo python3 curl mesa-dri-drivers mesa-vulkan-drivers vulkan-tools)
 if [[ "$DISTRO" == "fedora" ]]; then
   BASE_PKGS+=(gnome-shell gdm gnome-terminal nautilus)
 else

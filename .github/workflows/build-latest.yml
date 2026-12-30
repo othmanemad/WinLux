@@ -9,11 +9,38 @@ permissions:
   contents: write
 
 jobs:
+  build-efi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GRUB UEFI tools & build universal winlux-grubx64.efi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y grub-efi-amd64-bin grub-common
+          chmod +x distro-builder/common/build-efi.sh
+          ./distro-builder/common/build-efi.sh dist-efi
+          ls -lh dist-efi/winlux-grubx64.efi
+
+      - name: Upload winlux-grubx64.efi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: winlux-efi
+          path: dist-efi/winlux-grubx64.efi
+
   build-latest:
+    needs: [build-efi]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download universal winlux-grubx64.efi artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: winlux-efi
+          path: dist-efi
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -51,13 +78,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/pkg" | Out-Null
           Copy-Item "winlux-launcher/target/release/WinLux.exe" "dist/WinLux.exe"
           Copy-Item "winlux-launcher/target/release/WinLux.exe" "dist/pkg/WinLux.exe"
+          Copy-Item "dist-efi/winlux-grubx64.efi" "dist/winlux-grubx64.efi"
+          Copy-Item "dist-efi/winlux-grubx64.efi" "dist/pkg/winlux-grubx64.efi"
           Copy-Item "README.md" "dist/pkg/README.md"
           Copy-Item "LICENSE" "dist/pkg/LICENSE"
           Compress-Archive -Path "dist/pkg/*" -DestinationPath "dist/WinLux-latest-win64.zip" -Force
 
           $exeHash = (Get-FileHash -Algorithm SHA256 "dist/WinLux.exe").Hash.ToLower()
+          $efiHash = (Get-FileHash -Algorithm SHA256 "dist/winlux-grubx64.efi").Hash.ToLower()
           $zipHash = (Get-FileHash -Algorithm SHA256 "dist/WinLux-latest-win64.zip").Hash.ToLower()
-          "$exeHash  WinLux.exe`n$zipHash  WinLux-latest-win64.zip`n" |
+          "$exeHash  WinLux.exe`n$efiHash  winlux-grubx64.efi`n$zipHash  WinLux-latest-win64.zip`n" |
             Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII -NoNewline
 
           @{
@@ -104,6 +134,7 @@ jobs:
 
           gh release upload $tag -R "${{ github.repository }}" --clobber `
             "dist/WinLux.exe" `
+            "dist/winlux-grubx64.efi" `
             "dist/WinLux-latest-win64.zip" `
             "dist/SHA256SUMS.txt" `
             "dist/BUILD_INFO.json"
