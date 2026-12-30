@@ -66,6 +66,8 @@ echo "PERSISTED_BY_BOOT2_OK" > /home/winluxtest/persisted-ok.txt
 chown winluxtest:winluxtest /home/winluxtest/persisted-ok.txt
 sync
 echo "WINLUX_BOOT2_RESULT=PERSISTENT_BOOT_OK"
+mount -o remount,ro / 2>/dev/null || true
+sync
 sleep 1
 poweroff -f
 VER_EOF
@@ -211,7 +213,8 @@ if grep -q "TestPassword123!" "$WORK/mnt_ntfs/WinLux/testdistro/convert.json"; t
   exit 1
 fi
 
-mount -o loop,ro "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img" "$WORK/mnt_verify"
+mount -o loop,ro,noload "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img" "$WORK/mnt_verify" \
+  || mount -o loop,ro "$WORK/mnt_ntfs/WinLux/testdistro/testdistro.img" "$WORK/mnt_verify"
 grep -qx "PERSISTED_BY_BOOT2_OK" "$WORK/mnt_verify/home/winluxtest/persisted-ok.txt" \
   || { echo "ERROR: persisted-ok.txt missing or wrong inside testdistro.img"; exit 1; }
 
