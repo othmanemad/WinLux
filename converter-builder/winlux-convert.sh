@@ -855,11 +855,69 @@ jq 'if .linux then del(.linux.password) else . end' "$CONVERT_JSON" > "${CONVERT
 # Clean temporary build artifacts from target /tmp & /var/tmp
 rm -rf /mnt/target/tmp/mkinitcpio.* /mnt/target/var/tmp/dracut.* 2>/dev/null || true
 
-# Detect final kernel and initramfs inside /mnt/target/boot (prefer concrete files over symlinks)
-FINAL_KERNEL="$(find /mnt/target/boot -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
-[ -z "$FINAL_KERNEL" ] && FINAL_KERNEL="$(find /mnt/target/boot -maxdepth 1 -type l -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
-FINAL_INITRD="$(find /mnt/target/boot -maxdepth 1 -type f \( -name 'initramfs-*.img' -o -name 'initrd.img*' \) ! -name '*-fallback.img' 2>/dev/null | sort -V | tail -n1 || true)"
-[ -z "$FINAL_INITRD" ] && FINAL_INITRD="$(find /mnt/target/boot -maxdepth 1 \( -type f -o -type l \) \( -name 'initramfs*' -o -name 'initrd*' \) 2>/dev/null | sort -V | tail -n1 || true)"
+# Install automatic kernel-update sync helper so future pacman/apt/dnf kernel updates keep
+# ${INSTALL_DIR}/boot/vmlinuz & initramfs.img in sync with /boot inside Linux. It also picks the
+# kernel for this first boot, so both always follow the same rule.
+INSTALL_REL="${INSTALL_DIR#/mnt/host}"
+mkdir -p /mnt/target/usr/local/sbin
+cat > /mnt/target/usr/local/sbin/winlux-sync-boot <<SYNC_EOF
+#!/bin/sh
+# Copies the newest installed kernel and its own initramfs to the WinLux folder GRUB boots from.
+#   --find ROOT   only print the two files it would pick below ROOT
+HOST_BOOT="/mnt/host${INSTALL_REL}/boot"
+SYNC_EOF
+cat >> /mnt/target/usr/local/sbin/winlux-sync-boot <<'SYNC_EOF'
+
+# Versions come from the modules folders, because file names do not sort by version:
+# vmlinuz-linux-cachyos-lts (6.18) sorts after vmlinuz-linux-cachyos (7.3). A kernel without its own
+# initramfs is skipped, as in the middle of an update.
+find_boot_files() {
+  root="$1"
+  for version in $(ls "$root/usr/lib/modules" "$root/lib/modules" 2>/dev/null | grep '^[0-9]' | sort -rVu); do
+    # Arch names the files after the package (pkgbase), other distros after the version
+    package="$(cat "$root/usr/lib/modules/$version/pkgbase" 2>/dev/null || true)"
+    for name in $package "$version"; do
+      [ -s "$root/boot/vmlinuz-$name" ] || continue
+      for initrd in "initramfs-$name.img" "initrd.img-$name" "initrd-$name"; do
+        [ -s "$root/boot/$initrd" ] || continue
+        printf '%s\n' "$root/boot/vmlinuz-$name" "$root/boot/$initrd"
+        return 0
+      done
+    done
+  done
+  # Unusual file names: take the last of each by name
+  kernel="$(find "$root/boot" -maxdepth 1 \( -type f -o -type l \) -name 'vmlinuz*' ! -name '*rescue*' 2>/dev/null | sort -V | tail -n1)"
+  initrd="$(find "$root/boot" -maxdepth 1 \( -type f -o -type l \) \( -name 'initramfs*' -o -name 'initrd*' \) ! -name '*fallback*' ! -name '*rescue*' 2>/dev/null | sort -V | tail -n1)"
+  [ -n "$kernel" ] && [ -n "$initrd" ] || return 1
+  printf '%s\n' "$kernel" "$initrd"
+}
+
+if [ "${1:-}" = "--find" ]; then
+  find_boot_files "${2%/}"
+  exit
+fi
+
+[ -d "$HOST_BOOT" ] || exit 0
+files="$(find_boot_files "")" || exit 0
+kernel="$(printf '%s\n' "$files" | sed -n 1p)"
+initrd="$(printf '%s\n' "$files" | sed -n 2p)"
+# Rename only after both copies worked, so a full disk can't leave a half-written or mismatched pair
+if cp -fL "$kernel" "$HOST_BOOT/vmlinuz.new" && cp -fL "$initrd" "$HOST_BOOT/initramfs.img.new" && sync; then
+  mv -f "$HOST_BOOT/vmlinuz.new" "$HOST_BOOT/vmlinuz"
+  mv -f "$HOST_BOOT/initramfs.img.new" "$HOST_BOOT/initramfs.img"
+else
+  rm -f "$HOST_BOOT/vmlinuz.new" "$HOST_BOOT/initramfs.img.new"
+  echo "winlux-sync-boot: copy failed, kept the previous boot files" >&2
+fi
+sync
+exit 0
+SYNC_EOF
+chmod 755 /mnt/target/usr/local/sbin/winlux-sync-boot
+
+# Detect final kernel and matching initramfs inside /mnt/target/boot
+FINAL_FILES="$(sh /mnt/target/usr/local/sbin/winlux-sync-boot --find /mnt/target || true)"
+FINAL_KERNEL="$(printf '%s\n' "$FINAL_FILES" | sed -n 1p)"
+FINAL_INITRD="$(printf '%s\n' "$FINAL_FILES" | sed -n 2p)"
 
 [ -n "$FINAL_KERNEL" ] || fail_and_halt "No kernel (/boot/vmlinuz*) found in converted OS."
 [ -n "$FINAL_INITRD" ] || fail_and_halt "No initramfs (/boot/initramfs* or /boot/initrd*) found in converted OS."
@@ -870,29 +928,12 @@ log "  Final boot files: kernel=${KERNEL_BOOT}, initrd=${INITRD_BOOT}"
 
 # Stage kernel & initramfs as small contiguous files in ${INSTALL_DIR}/boot/ so Stage-2 GRUB
 # never has to loopback-mount a huge sparse NTFS .img file (avoids GRUB ntfs/ext2/btrfs bugs).
-INSTALL_REL="${INSTALL_DIR#/mnt/host}"
 mkdir -p "${INSTALL_DIR}/boot"
 cp -fL "$FINAL_KERNEL" "${INSTALL_DIR}/boot/vmlinuz" || fail_and_halt "Failed copying kernel to ${INSTALL_DIR}/boot/vmlinuz"
 cp -fL "$FINAL_INITRD" "${INSTALL_DIR}/boot/initramfs.img" || fail_and_halt "Failed copying initramfs to ${INSTALL_DIR}/boot/initramfs.img"
 BOOT_KERNEL_REL="${INSTALL_REL}/boot/vmlinuz"
 BOOT_INITRD_REL="${INSTALL_REL}/boot/initramfs.img"
 log "  Staged Stage-2 boot files on host: ${BOOT_KERNEL_REL} & ${BOOT_INITRD_REL}"
-
-# Install automatic kernel-update sync helper so future pacman/apt/dnf kernel updates keep
-# ${INSTALL_DIR}/boot/vmlinuz & initramfs.img in sync with /boot inside Linux.
-mkdir -p /mnt/target/usr/local/sbin
-cat > /mnt/target/usr/local/sbin/winlux-sync-boot <<SYNC_EOF
-#!/bin/sh
-HOST_BOOT="/mnt/host${INSTALL_REL}/boot"
-[ -d "\$HOST_BOOT" ] || exit 0
-K="\$(find /boot -maxdepth 1 -type f -name 'vmlinuz*' 2>/dev/null | sort -V | tail -n1 || true)"
-I="\$(find /boot -maxdepth 1 -type f \\( -name 'initramfs-*.img' -o -name 'initrd.img*' \\) ! -name '*-fallback.img' 2>/dev/null | sort -V | tail -n1 || true)"
-[ -n "\$K" ] && cp -fL "\$K" "\$HOST_BOOT/vmlinuz" 2>/dev/null || true
-[ -n "\$I" ] && cp -fL "\$I" "\$HOST_BOOT/initramfs.img" 2>/dev/null || true
-sync
-exit 0
-SYNC_EOF
-chmod 755 /mnt/target/usr/local/sbin/winlux-sync-boot
 
 # Wire sync helper into Arch pacman hooks, Debian/Ubuntu kernel+initramfs hooks, and Fedora kernel-install
 if [ -d /mnt/target/etc/pacman.d ] || [ -x /mnt/target/usr/bin/pacman ]; then
