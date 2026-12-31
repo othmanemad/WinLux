@@ -2,7 +2,7 @@
 
 **Universal Linux-on-Windows Installer & Launcher ("Wubi 2.0" for UEFI)**
 
-**For errors related to disk please run chkdsk C: /f**
+**For errors related to disk please run chkdsk C: /f and fix disk issues before booting**
 
 **UPDATE: Currently only Cachy OS is tested. Cachy OS Apps, GPU drivers installed automatically after first boot**
 
