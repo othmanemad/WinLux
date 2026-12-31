@@ -31,6 +31,15 @@ pub struct BundleDlStats {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConverterUpdateState {
+    Unknown,
+    Checking,
+    UpToDate,
+    UpdateAvailable,
+    NotInstalled,
+}
+
 #[derive(Debug, Clone)]
 pub enum BundleDlEvent {
     Progress(BundleDlStats),
@@ -66,6 +75,57 @@ pub fn is_converter_cached() -> bool {
         }
     }
     true
+}
+
+/// Returns true only when all 3 converter assets match between local and remote SHA256SUMS.txt.
+pub fn compare_converter_sums(local_sums: &str, remote_sums: &str) -> bool {
+    let assets = [
+        "vmlinuz-converter",
+        "initramfs-converter.img",
+        "winlux-grubx64.efi",
+    ];
+    for name in assets {
+        let local = crate::updater::parse_sha256_for_asset(local_sums, name);
+        let remote = crate::updater::parse_sha256_for_asset(remote_sums, name);
+        match (local, remote) {
+            (Some(l), Some(r)) if l.eq_ignore_ascii_case(&r) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn start_converter_update_check(tx: Sender<ConverterUpdateState>) {
+    if !is_converter_cached() {
+        let _ = tx.send(ConverterUpdateState::NotInstalled);
+        return;
+    }
+    thread::spawn(move || {
+        #[cfg(windows)]
+        {
+            let url = format!(
+                "https://github.com/{GITHUB_REPO}/releases/download/{CONVERTER_TAG}/SHA256SUMS.txt"
+            );
+            let Ok(remote_sums) = fetch_utf8_url(&url) else {
+                let _ = tx.send(ConverterUpdateState::Unknown);
+                return;
+            };
+            let local_path = converter_cache_dir().join("SHA256SUMS.txt");
+            let Ok(local_sums) = std::fs::read_to_string(&local_path) else {
+                let _ = tx.send(ConverterUpdateState::UpdateAvailable);
+                return;
+            };
+            if compare_converter_sums(&local_sums, &remote_sums) {
+                let _ = tx.send(ConverterUpdateState::UpToDate);
+            } else {
+                let _ = tx.send(ConverterUpdateState::UpdateAvailable);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = tx.send(ConverterUpdateState::Unknown);
+        }
+    });
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -820,9 +880,9 @@ fn download_converter_windows(
     }
 
     let base_dl = format!("https://github.com/{GITHUB_REPO}/releases/download/{CONVERTER_TAG}");
-    let sums_text = fetch_utf8_url(&format!("{base_dl}/SHA256SUMS.txt")).map_err(|_| {
+    let sums_text = fetch_utf8_url(&format!("{base_dl}/SHA256SUMS.txt")).map_err(|err| {
         anyhow::anyhow!(
-            "WinLux Universal Converter ({CONVERTER_TAG}) is not published yet. Wait for the 'Build & Test WinLux Converter' workflow to finish."
+            "Failed fetching {CONVERTER_TAG}/SHA256SUMS.txt ({err:#}). Check internet/firewall access to release-assets.githubusercontent.com and your system clock."
         )
     })?;
     let _ = std::fs::write(dest_dir.join("SHA256SUMS.txt"), sums_text.as_bytes());
@@ -1005,6 +1065,19 @@ mod tests {
         assert_eq!(format_eta(28), "28s");
         assert_eq!(format_eta(134), "2m 14s");
         assert_eq!(format_eta(3905), "1h 05m");
+    }
+
+    #[test]
+    fn compare_converter_sums_detects_matching_and_changed_hashes() {
+        let a = "1111111111111111111111111111111111111111111111111111111111111111  vmlinuz-converter\n\
+                 2222222222222222222222222222222222222222222222222222222222222222  initramfs-converter.img\n\
+                 3333333333333333333333333333333333333333333333333333333333333333  winlux-grubx64.efi\n";
+        let b = "1111111111111111111111111111111111111111111111111111111111111111  vmlinuz-converter\n\
+                 4444444444444444444444444444444444444444444444444444444444444444  initramfs-converter.img\n\
+                 3333333333333333333333333333333333333333333333333333333333333333  winlux-grubx64.efi\n";
+        assert!(compare_converter_sums(a, a));
+        assert!(!compare_converter_sums(a, b));
+        assert!(!compare_converter_sums("", a));
     }
 
     #[cfg(windows)]

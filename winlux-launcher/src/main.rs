@@ -7,7 +7,8 @@ mod updater;
 
 use bundle_dl::{
     format_bytes, format_eta, format_speed, is_converter_cached, start_converter_download,
-    BundleDlEvent, BundleDlStage, BundleDlStats,
+    start_converter_update_check, BundleDlEvent, BundleDlStage, BundleDlStats,
+    ConverterUpdateState,
 };
 use catalog::{load_catalog, winlux_logo_png_bytes, DistroEntry};
 use deploy::{
@@ -127,6 +128,8 @@ struct WinLuxApp {
     manual_update_check: bool,
     update_available: Option<String>,
     update_status: String,
+    converter_update_rx: Option<Receiver<ConverterUpdateState>>,
+    converter_update_state: ConverterUpdateState,
     show_startup_guide: bool,
     show_linux_password: bool,
 }
@@ -227,10 +230,13 @@ impl WinLuxApp {
             manual_update_check: false,
             update_available: None,
             update_status: String::new(),
+            converter_update_rx: None,
+            converter_update_state: ConverterUpdateState::Unknown,
             show_startup_guide: true,
             show_linux_password: false,
         };
         app.start_background_update_check(false);
+        app.start_converter_update_check();
         app
     }
 
@@ -508,6 +514,7 @@ impl WinLuxApp {
                         "WinLux Universal ISO Converter downloaded and verified!",
                     );
                     self.bundle_downloading = false;
+                    self.converter_update_state = ConverterUpdateState::UpToDate;
                     done = true;
                 }
                 BundleDlEvent::Cancelled => {
@@ -517,6 +524,7 @@ impl WinLuxApp {
                     self.bundle_dl_summary = None;
                     self.set_toast(ToastKind::Info, "Converter download cancelled.");
                     self.bundle_downloading = false;
+                    self.converter_update_state = ConverterUpdateState::UpToDate;
                     done = true;
                 }
                 BundleDlEvent::Failed(msg) => {
@@ -524,6 +532,7 @@ impl WinLuxApp {
                     self.bundle_dl_stats = None;
                     self.set_toast(ToastKind::Error, format!("Converter download: {msg}"));
                     self.bundle_downloading = false;
+                    self.converter_update_state = ConverterUpdateState::UpToDate;
                     done = true;
                 }
             }
@@ -534,7 +543,31 @@ impl WinLuxApp {
         }
     }
 
+    fn start_converter_update_check(&mut self) {
+        if self.bundle_downloading || self.converter_update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.converter_update_rx = Some(rx);
+        self.converter_update_state = ConverterUpdateState::Checking;
+        start_converter_update_check(tx);
+    }
+
+    fn poll_converter_update(&mut self) {
+        let mut got = None;
+        if let Some(rx) = &self.converter_update_rx {
+            if let Ok(state) = rx.try_recv() {
+                got = Some(state);
+            }
+        }
+        if let Some(state) = got {
+            self.converter_update_state = state;
+            self.converter_update_rx = None;
+        }
+    }
+
     fn start_background_update_check(&mut self, manual: bool) {
+        self.start_converter_update_check();
         if self.updating || self.checking_update {
             return;
         }
@@ -1978,31 +2011,49 @@ impl WinLuxApp {
                     });
 
                     ui.add_space(6.0);
+                    let conv_update_avail =
+                        self.converter_update_state == ConverterUpdateState::UpdateAvailable;
+                    let conv_up_to_date =
+                        self.converter_update_state == ConverterUpdateState::UpToDate;
+                    let (conv_card_fill, conv_card_border) = if !conv_cached {
+                        (COL_ELEVATED, COL_WARNING)
+                    } else if conv_update_avail {
+                        (COL_SUCCESS_BG, COL_SUCCESS)
+                    } else {
+                        (COL_ELEVATED, COL_BORDER)
+                    };
                     egui::Frame::new()
-                        .fill(COL_ELEVATED)
-                        .stroke(Stroke::new(
-                            1.0_f32,
-                            if conv_cached { COL_BORDER } else { COL_WARNING },
-                        ))
+                        .fill(conv_card_fill)
+                        .stroke(Stroke::new(1.0_f32, conv_card_border))
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(if conv_cached {
-                                        "WinLux Converter ready (local ISO conversion — zero third-party hosting)"
-                                    } else {
-                                        "Required: Download WinLux Converter before proceeding"
-                                    })
-                                    .size(11.5)
-                                    .strong()
-                                    .color(if conv_cached { COL_TEXT } else { COL_WARNING }),
-                                );
+                                let (hdr_txt, hdr_col) = if !conv_cached {
+                                    ("Required: Download WinLux Converter before proceeding", COL_WARNING)
+                                } else if conv_update_avail {
+                                    ("Converter update available! Click Update Converter to install the latest verified build", COL_SUCCESS)
+                                } else if conv_up_to_date {
+                                    ("WinLux Converter is up to date (latest verified build installed)", COL_SUCCESS)
+                                } else {
+                                    ("WinLux Converter ready (local ISO conversion — zero third-party hosting)", COL_TEXT)
+                                };
+                                ui.label(RichText::new(hdr_txt).size(11.5).strong().color(hdr_col));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if self.bundle_downloading {
                                         if ui.add(danger_button("Cancel")).clicked() {
                                             self.cancel_bundle_download();
+                                        }
+                                    } else if conv_cached && conv_update_avail {
+                                        if ui
+                                            .add(success_button("Update Converter"))
+                                            .on_hover_text(
+                                                "A newer verified WinLux Converter is available — click to install it now",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.trigger_converter_download(true);
                                         }
                                     } else if conv_cached {
                                         if ui
@@ -3442,13 +3493,22 @@ impl WinLuxApp {
                                 self.cancel_bundle_download();
                             }
                         } else {
-                            let conv_lbl = if is_converter_cached() {
-                                "Update Converter"
-                            } else {
+                            let conv_update_avail =
+                                self.converter_update_state == ConverterUpdateState::UpdateAvailable;
+                            let conv_lbl = if !is_converter_cached() {
                                 "Download Converter"
+                            } else if conv_update_avail {
+                                "Update Converter (New!)"
+                            } else {
+                                "Update Converter"
+                            };
+                            let btn = if conv_update_avail {
+                                success_button(conv_lbl)
+                            } else {
+                                ghost_button(conv_lbl)
                             };
                             if ui
-                                .add(ghost_button(conv_lbl))
+                                .add(btn)
                                 .on_hover_text(
                                     "Fetches and reinstalls the latest WinLux Universal ISO Converter (SHA-256 verified)",
                                 )
@@ -3664,8 +3724,14 @@ impl eframe::App for WinLuxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_deploy();
         self.poll_update();
+        self.poll_converter_update();
         self.poll_bundle_download();
-        if self.installing || self.updating || self.checking_update || self.bundle_downloading {
+        if self.installing
+            || self.updating
+            || self.checking_update
+            || self.converter_update_rx.is_some()
+            || self.bundle_downloading
+        {
             ctx.request_repaint();
         }
 
@@ -3725,6 +3791,62 @@ impl eframe::App for WinLuxApp {
                             });
                         });
                     ui.add_space(10.0);
+                }
+
+                if self.converter_update_state == ConverterUpdateState::UpToDate
+                    && !self.bundle_downloading
+                {
+                    egui::Frame::new()
+                        .fill(COL_SUCCESS_BG)
+                        .stroke(Stroke::new(1.0_f32, COL_SUCCESS.gamma_multiply(0.85)))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_dot(ui, COL_SUCCESS, 3.6);
+                                ui.label(
+                                    RichText::new(
+                                        "Latest WinLux Converter installed (up to date).",
+                                    )
+                                    .size(11.5)
+                                    .strong()
+                                    .color(COL_SUCCESS),
+                                );
+                            });
+                        });
+                    ui.add_space(8.0);
+                } else if self.converter_update_state == ConverterUpdateState::UpdateAvailable
+                    && !self.bundle_downloading
+                {
+                    egui::Frame::new()
+                        .fill(COL_SUCCESS_BG)
+                        .stroke(Stroke::new(1.0_f32, COL_SUCCESS))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                paint_dot(ui, COL_SUCCESS, 3.6);
+                                ui.label(
+                                    RichText::new(
+                                        "A new WinLux Converter update is available.",
+                                    )
+                                    .size(11.5)
+                                    .strong()
+                                    .color(COL_SUCCESS),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.add(success_button("Update Converter")).clicked() {
+                                            self.trigger_converter_download(true);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(8.0);
                 }
 
                 match self.tab {
