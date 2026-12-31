@@ -386,7 +386,7 @@ impl WinLuxState {
             username: "linuxuser".to_string(),
             password: "winlux".to_string(),
             hostname: default_hostname.to_string(),
-            timezone: "America/New_York".to_string(),
+            timezone: "UTC".to_string(),
             keymap: "us".to_string(),
             autologin: true,
             add_desktop_icon: true,

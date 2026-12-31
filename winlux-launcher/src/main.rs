@@ -171,6 +171,9 @@ impl WinLuxApp {
         // Default source is Persistent Install from .iso — user picks their own official .iso (zero auto-populate).
         state.source_kind = InstallSourceKind::IsoPersistent;
         state.install_folder.clear();
+        if let Some(tz) = sysprobe::detect_timezone() {
+            state.timezone = tz;
+        }
 
         let mut icons = HashMap::new();
         for entry in &catalog {
