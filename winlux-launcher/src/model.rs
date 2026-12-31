@@ -350,6 +350,9 @@ pub struct WinLuxState {
     pub password: String,
     pub hostname: String,
     pub timezone: String,
+    /// Timezone of the local time that Windows keeps in the hardware clock. `None` if Windows
+    /// uses UTC there or if it could not be detected.
+    pub hardware_clock_timezone: Option<String>,
     pub keymap: String,
     pub autologin: bool,
     pub add_desktop_icon: bool,
@@ -387,6 +390,7 @@ impl WinLuxState {
             password: "winlux".to_string(),
             hostname: default_hostname.to_string(),
             timezone: "UTC".to_string(),
+            hardware_clock_timezone: None,
             keymap: "us".to_string(),
             autologin: true,
             add_desktop_icon: true,
@@ -631,6 +635,16 @@ impl WinLuxState {
             .unwrap_or_else(|| format!("/WinLux/{}", self.distro_id))
     }
 
+    /// "local" only if Linux gets the timezone that Windows keeps in the hardware clock. With any
+    /// other timezone, Linux would work out a wrong time from it and could write that back.
+    fn hardware_clock_mode(&self) -> &'static str {
+        if self.hardware_clock_timezone.as_deref() == Some(self.timezone.trim()) {
+            "local"
+        } else {
+            "utc"
+        }
+    }
+
     pub fn to_convert_config(&self) -> ConvertConfig {
         let post_install = {
             let p = self.post_install_script_path.trim();
@@ -662,6 +676,7 @@ impl WinLuxState {
             host_uuid: self.host_uuid.clone().unwrap_or_default(),
             efi_dir: self.efi_dir_name(),
             delete_iso_after: self.iso_copy_to_install_dir && self.delete_iso_after_convert,
+            hardware_clock: self.hardware_clock_mode().to_string(),
             cachyos_first_boot_setup: self.cachyos_first_boot_setup && self.distro_id == "cachyos",
             cachyos_install_gaming: self.cachyos_first_boot_setup
                 && self.cachyos_install_gaming
@@ -690,6 +705,7 @@ pub struct ConvertConfig {
     pub host_uuid: String,
     pub efi_dir: String,
     pub delete_iso_after: bool,
+    pub hardware_clock: String,
     #[serde(default)]
     pub cachyos_first_boot_setup: bool,
     #[serde(default)]
@@ -1123,6 +1139,21 @@ mod tests {
 
         s.password.clear();
         assert!(s.validate().iter().any(|e| e.contains("password")));
+    }
+
+    #[test]
+    fn hardware_clock_is_local_only_with_the_windows_timezone() {
+        let mut s = WinLuxState::for_distro("cachyos", "CachyOS", "winlux-cachyos", 32);
+        s.timezone = "Asia/Amman".to_string();
+        // Windows uses UTC, or the timezone could not be detected
+        assert_eq!(s.to_convert_config().hardware_clock, "utc");
+
+        s.hardware_clock_timezone = Some("Asia/Amman".to_string());
+        assert_eq!(s.to_convert_config().hardware_clock, "local");
+
+        // The user picked another timezone
+        s.timezone = "America/New_York".to_string();
+        assert_eq!(s.to_convert_config().hardware_clock, "utc");
     }
 
     #[test]

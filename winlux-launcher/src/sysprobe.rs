@@ -104,6 +104,8 @@ pub struct SystemSnapshot {
     pub uefi_mode: bool,
     pub secure_boot_enabled: bool,
     pub fast_startup_enabled: Option<bool>,
+    /// Windows keeps local time in the hardware clock. False if it uses UTC or if that is unknown.
+    pub hardware_clock_local: bool,
     pub volumes: Vec<VolumeInfo>,
     pub disks: Vec<PhysicalDiskInfo>,
     pub installed: Vec<InstalledDistro>,
@@ -620,6 +622,7 @@ pub fn probe_system() -> SystemSnapshot {
             uefi_mode: true,
             secure_boot_enabled: false,
             fast_startup_enabled: Some(false),
+            hardware_clock_local: false,
             volumes,
             disks,
             installed,
@@ -811,6 +814,9 @@ fn probe_windows_system() -> SystemSnapshot {
         "0" => Some(false),
         _ => None,
     };
+    let hardware_clock_local = run_ps(
+        "try { if ((Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation' -ErrorAction Stop).RealTimeIsUniversal) { 'utc' } else { 'local' } } catch { '' }",
+    ) == "local";
     let installed = scan_installed_distros(&volumes);
 
     SystemSnapshot {
@@ -818,6 +824,7 @@ fn probe_windows_system() -> SystemSnapshot {
         uefi_mode,
         secure_boot_enabled,
         fast_startup_enabled,
+        hardware_clock_local,
         volumes,
         disks,
         installed,

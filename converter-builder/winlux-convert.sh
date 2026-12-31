@@ -234,6 +234,7 @@ PASSWORD="$(jq -r '.linux.password // "winlux"' "$CONVERT_JSON")"
 HOSTNAME="$(jq -r '.linux.hostname // "winlux-linux"' "$CONVERT_JSON")"
 TIMEZONE="$(jq -r '.linux.timezone // "UTC"' "$CONVERT_JSON")"
 KEYMAP="$(jq -r '.linux.keymap // "us"' "$CONVERT_JSON")"
+HARDWARE_CLOCK="$(jq -r '.hardware_clock // "utc"' "$CONVERT_JSON")"
 AUTOLOGIN="$(jq -r '.linux.autologin // true' "$CONVERT_JSON")"
 CACHY_FIRST_BOOT="$(jq -r 'if has("cachyos_first_boot_setup") then .cachyos_first_boot_setup else true end' "$CONVERT_JSON")"
 CACHY_GAMING="$(jq -r '.cachyos_install_gaming // false' "$CONVERT_JSON")"
@@ -492,6 +493,12 @@ EOF
 printf '%s\n' "$HOSTNAME" > /mnt/target/etc/hostname
 if [ -e "/mnt/target/usr/share/zoneinfo/${TIMEZONE}" ]; then
   ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /mnt/target/etc/localtime
+  # Windows keeps local time in the hardware clock, but Linux assumes UTC, so each system shows the
+  # wrong time after the other one ran. Same content as "timedatectl set-local-rtc 1". The launcher
+  # asks for it only if TIMEZONE is the Windows timezone: a wrong one would make the clock worse.
+  if [ "$HARDWARE_CLOCK" = "local" ]; then
+    printf '0.0 0 0\n0\nLOCAL\n' > /mnt/target/etc/adjtime
+  fi
 fi
 printf 'KEYMAP=%s\n' "$KEYMAP" > /mnt/target/etc/vconsole.conf
 

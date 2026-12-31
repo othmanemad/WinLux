@@ -54,6 +54,8 @@ fi
 if timeout 20 runuser -u winluxtest -- sudo -k -n true 2>/dev/null; then
   echo "BOOT2_SUDO_WITHOUT_PASSWORD=allowed"
 fi
+echo "BOOT2_SYSTEM_CLOCK=$(date +%s)"
+echo "BOOT2_HARDWARE_CLOCK=$(cat /sys/class/rtc/rtc0/since_epoch)"
 if grep -q " /mnt/host " /proc/mounts 2>/dev/null; then
   echo "BOOT2_HOST_MNT_OK=yes"
 fi
@@ -99,6 +101,12 @@ UNIT_EOF
 mkdir -p "$WORK/rootfs" "$WORK/iso_stage" "$WORK/mnt_esp" "$WORK/mnt_ntfs" "$WORK/mnt_verify"
 DISTRO_ID="testdistro"
 DISTRO_NAME="Test Linux"
+# A timezone that is never UTC, so a hardware clock read as UTC is always noticed.
+TEST_TZ="Asia/Amman"
+# Use TEST_HW_CLOCK=none to test convert.json from an older launcher, which has no hardware_clock.
+TEST_HW_CLOCK="${TEST_HW_CLOCK:-local}"
+HW_CLOCK_JSON=""
+[[ "$TEST_HW_CLOCK" = "none" ]] || HW_CLOCK_JSON="\"hardware_clock\": \"${TEST_HW_CLOCK}\","
 
 case "$DISTRO_FAMILY" in
   ubuntu)
@@ -117,7 +125,7 @@ APT_EOF
     chroot "$WORK/rootfs" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
       apt-get update
       apt-get install -y --no-install-recommends \
-        linux-image-generic initramfs-tools systemd-sysv sudo passwd util-linux kmod
+        linux-image-generic initramfs-tools systemd-sysv sudo passwd util-linux kmod tzdata
       apt-get clean
       rm -rf /var/lib/apt/lists/*
     '
@@ -147,7 +155,7 @@ APT_EOF
     mkdir -p "$WORK/iso_stage/arch/x86_64"
     DOCKER_CID="winlux-arch-ci-$$"
     docker run --name "$DOCKER_CID" archlinux:latest /bin/bash -euo pipefail -c '
-      pacman -Syu --noconfirm linux mkinitcpio systemd sudo util-linux kmod e2fsprogs ntfs-3g openssh
+      pacman -Syu --noconfirm linux mkinitcpio systemd sudo util-linux kmod e2fsprogs ntfs-3g openssh tzdata
       pacman -Scc --noconfirm || true
       # Simulate real Arch/CachyOS live-ISO quirks that WinLux must cleanly strip/override:
       mkdir -p /etc/mkinitcpio.conf.d /etc/sddm.conf.d
@@ -184,7 +192,7 @@ APT_EOF
     docker run --name "$DOCKER_CID" fedora:41 /bin/bash -euo pipefail -c '
       dnf install -y --setopt=install_weak_deps=False \
         kernel-core kernel-modules kernel-modules-extra \
-        dracut systemd sudo passwd shadow-utils util-linux kmod e2fsprogs ntfs-3g
+        dracut systemd sudo passwd shadow-utils util-linux kmod e2fsprogs ntfs-3g tzdata
       dnf clean all
       # Simulate Fedora live ISO with SELinux enforcing, livesys.service, and kernel only in /lib/modules/<kver>/vmlinuz
       mkdir -p /etc/selinux /etc/init.d /usr/lib/systemd/system
@@ -256,11 +264,12 @@ cat > "$WORK/mnt_ntfs/WinLux/Test Folder/convert.json" <<JSON_EOF
   "host_uuid": "${HOST_UUID}",
   "efi_dir": "WinLux-${DISTRO_ID}",
   "delete_iso_after": true,
+  ${HW_CLOCK_JSON}
   "linux": {
     "username": "winluxtest",
     "password": "TestPassword123!",
     "hostname": "winlux-ci-test",
-    "timezone": "UTC",
+    "timezone": "${TEST_TZ}",
     "keymap": "us",
     "autologin": true
   }
@@ -323,8 +332,12 @@ if grep -q "WRITE_ZEROES" "$WORK/boot1.log"; then
 fi
 
 echo "=== [Test 4/5] Boot 2 (QEMU UEFI): Booting converted persistent ${DISTRO_FAMILY} ext4 loop OS ==="
+# Windows leaves local time in the hardware clock. Network traffic is blocked so NTP cannot hide a
+# wrong clock. Keep the network card itself: without it the firmware cannot find its boot entry.
+BOOT2_START="$(date +%s)"
 timeout 300 qemu-system-x86_64 \
-  $QEMU_ACCEL -m 2560 -smp 2 \
+  $QEMU_ACCEL -m 2560 -smp 2 -nic user,restrict=on \
+  -rtc base="$(TZ="$TEST_TZ" date +%Y-%m-%dT%H:%M:%S)" \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive format=raw,file="$DISK",if=virtio \
   -nographic -no-reboot \
@@ -339,6 +352,19 @@ grep -q "BOOT2_SUDO_PASSWORD_OK=yes" "$WORK/boot2.log" \
 if grep -q "BOOT2_SUDO_WITHOUT_PASSWORD=allowed" "$WORK/boot2.log"; then
   echo "ERROR: sudo gave root without a password!"
   exit 1
+fi
+if [[ "$TEST_HW_CLOCK" = "local" ]]; then
+  BOOT2_END="$(date +%s)"
+  SYS_CLOCK="$(sed -n 's/.*BOOT2_SYSTEM_CLOCK=\([0-9]*\).*/\1/p' "$WORK/boot2.log" | head -n1)"
+  HW_CLOCK="$(sed -n 's/.*BOOT2_HARDWARE_CLOCK=\([0-9]*\).*/\1/p' "$WORK/boot2.log" | head -n1)"
+  TZ_OFFSET=$(( $(date -u -d "$(TZ="$TEST_TZ" date '+%F %T')" +%s) - $(date +%s) ))
+  [[ -n "$SYS_CLOCK" && -n "$HW_CLOCK" ]] \
+    || { echo "ERROR: Boot 2 did not report its clocks"; exit 1; }
+  (( SYS_CLOCK >= BOOT2_START - 60 && SYS_CLOCK <= BOOT2_END + 60 )) \
+    || { echo "ERROR: Linux started $(( SYS_CLOCK - BOOT2_START ))s off: it did not read the hardware clock as local time!"; exit 1; }
+  HW_AHEAD=$(( HW_CLOCK - SYS_CLOCK ))
+  (( HW_AHEAD >= TZ_OFFSET - 60 && HW_AHEAD <= TZ_OFFSET + 60 )) \
+    || { echo "ERROR: Linux did not leave the hardware clock in local time!"; exit 1; }
 fi
 if grep -q "WRITE_ZEROES" "$WORK/boot2.log"; then
   echo "ERROR: Boot 2 emitted WRITE_ZEROES kernel errors!"
@@ -364,6 +390,13 @@ grep -qx "PERSISTED_BY_BOOT2_OK" "$WORK/mnt_verify/home/winluxtest/persisted-ok.
   || { echo "ERROR: persisted-ok.txt missing or wrong inside ${DISTRO_ID}.img"; exit 1; }
 grep -q "nodiscard" "$WORK/mnt_verify/etc/fstab" \
   || { echo "ERROR: /etc/fstab missing nodiscard option"; exit 1; }
+if [[ "$TEST_HW_CLOCK" = "local" ]]; then
+  [[ "$(cat "$WORK/mnt_verify/etc/adjtime")" = $'0.0 0 0\n0\nLOCAL' ]] \
+    || { echo "ERROR: /etc/adjtime does not set the hardware clock to local time!"; exit 1; }
+elif grep -qs LOCAL "$WORK/mnt_verify/etc/adjtime"; then
+  echo "ERROR: the hardware clock was set to local time without being asked for!"
+  exit 1
+fi
 
 grep -qE '^(wheel|sudo):([^:]*:){2}(.*,)?winluxtest(,|$)' "$WORK/mnt_verify/etc/group" \
   || { echo "ERROR: winluxtest is not in wheel or sudo, so sudo would be denied!"; exit 1; }

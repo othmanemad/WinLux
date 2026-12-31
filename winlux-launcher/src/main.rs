@@ -175,6 +175,9 @@ impl WinLuxApp {
         state.source_kind = InstallSourceKind::IsoPersistent;
         state.install_folder.clear();
         if let Some(tz) = sysprobe::detect_timezone() {
+            if snapshot.hardware_clock_local {
+                state.hardware_clock_timezone = Some(tz.clone());
+            }
             state.timezone = tz;
         }
 
